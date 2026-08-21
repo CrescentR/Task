@@ -44,9 +44,9 @@ function QuickAdd() {
   </main>;
 }
 
-function Sidebar({ view, setView, lists, tags, overview, onAddList, onSettings }: {
+function Sidebar({ view, setView, lists, tags, overview, onAddList, onDeleteList, onSettings }: {
   view: ViewKey; setView: (v: ViewKey) => void; lists: TaskList[]; tags: Tag[]; overview: Overview;
-  onAddList: () => void; onSettings: () => void;
+  onAddList: () => void; onDeleteList: (id: string) => void; onSettings: () => void;
 }) {
   const nav: Array<[ViewKey, typeof Inbox, string, number?]> = [
     ["inbox", Inbox, "收集箱"], ["today", CalendarDays, "今天", overview.pending_today],
@@ -59,7 +59,7 @@ function Sidebar({ view, setView, lists, tags, overview, onAddList, onSettings }
     </nav>
     <div className="side-section">
       <div className="side-label"><span>列表</span><button title="新建列表" onClick={onAddList}><Plus size={14}/></button></div>
-      {lists.map((list, i) => <button key={list.id} className={`side-item ${view === `list:${list.id}` ? "active" : ""}`} onClick={() => setView(`list:${list.id}`)}><span className={`list-dot c${i % 5}`}/><span>{list.name}</span></button>)}
+      {lists.map((list, i) => <button key={list.id} title="右键删除列表" className={`side-item ${view === `list:${list.id}` ? "active" : ""}`} onClick={() => setView(`list:${list.id}`)} onContextMenu={e => { e.preventDefault(); onDeleteList(list.id); }}><span className={`list-dot c${i % 5}`}/><span>{list.name}</span></button>)}
       {!lists.length && <span className="side-empty">还没有自定义列表</span>}
     </div>
     {!!tags.length && <div className="side-section tags"><div className="side-label"><span>标签</span></div>{tags.map(tag => <button key={tag.id} className={view === `tag:${tag.id}` ? "side-item active" : "side-item"} onClick={() => setView(`tag:${tag.id}`)}><TagIcon size={13}/><span>{tag.name}</span></button>)}</div>}
@@ -80,7 +80,7 @@ function AddTask({ view, lists, onCreated }: { view: ViewKey; lists: TaskList[];
     setValue(""); setPriority(4); onCreated(task);
   };
   return <div className={`add-task ${expanded ? "expanded" : ""}`}>
-    <div className="add-main"><Plus size={19}/><input value={value} placeholder="添加任务，按 Enter 创建" onFocus={() => setExpanded(true)} onChange={e => setValue(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void submit(); if (e.key === "Escape") { setValue(""); setExpanded(false); } }}/><span className="shortcut">Ctrl N</span></div>
+    <div className="add-main"><Plus size={19}/><input id="quick-add-input" value={value} placeholder="添加任务，按 Enter 创建" onFocus={() => setExpanded(true)} onChange={e => setValue(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void submit(); if (e.key === "Escape") { setValue(""); setExpanded(false); } }}/><span className="shortcut">Ctrl N</span></div>
     {expanded && <div className="add-options">
       <button className={date === localDate() ? "selected" : ""} onClick={() => setDate(date === localDate() ? null : localDate())}><CalendarDays size={14}/>今天</button>
       <input aria-label="日期" type="date" value={date || ""} onChange={e => setDate(e.target.value || null)} />
@@ -176,14 +176,15 @@ export default function App() {
   const [overview, setOverview] = useState<Overview>({ pending_today: 0, completed_today: 0, overdue: 0 });
   const [searchOpen, setSearchOpen] = useState(false); const [settingsOpen, setSettingsOpen] = useState(false);
   const [theme, setThemeState] = useState("system"); const [mini, setMini] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
 
-  const load = useCallback(async () => { setLoading(true); const [rows, info] = await Promise.all([taskApi.query({ view, limit: 50 }), taskApi.overview()]); setTasks(rows); setOverview(info); setLoading(false); }, [view]);
+  const load = useCallback(async () => { setLoading(true); const [rows, info] = await Promise.all([taskApi.query({ view, limit: 50 }), taskApi.overview()]); setTasks(rows); setHasMore(rows.length === 50); setOverview(info); setLoading(false); }, [view]);
   useEffect(() => { void Promise.all([taskApi.lists().then(setLists), taskApi.tags().then(setTags), taskApi.setting("theme").then(v => v && setThemeState(v))]); }, []);
   useEffect(() => { void load(); setSelected(null); }, [load]);
   useEffect(() => { const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches); document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [theme]);
   const setTheme = (v: string) => { setThemeState(v); void taskApi.setSetting("theme", v); };
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => { const typing = ["INPUT","TEXTAREA","SELECT"].includes((e.target as HTMLElement).tagName); if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); setSearchOpen(true); } if (e.ctrlKey && e.key === "1") setView("today"); if (e.ctrlKey && e.key === "2") setView("inbox"); if (e.ctrlKey && e.key === "3") setView("upcoming"); if (e.key === "Escape") { setSearchOpen(false); setSettingsOpen(false); } if (!typing && e.key === "Delete" && selected) void remove(selected.id); };
+    const handler = (e: KeyboardEvent) => { const typing = ["INPUT","TEXTAREA","SELECT"].includes((e.target as HTMLElement).tagName); if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); setSearchOpen(true); } if (e.ctrlKey && e.key.toLowerCase() === "n") { e.preventDefault(); document.getElementById("quick-add-input")?.focus(); } if (e.ctrlKey && e.key === "1") setView("today"); if (e.ctrlKey && e.key === "2") setView("inbox"); if (e.ctrlKey && e.key === "3") setView("upcoming"); if (e.key === "Escape") { setSearchOpen(false); setSettingsOpen(false); setSelected(null); } if (!typing && e.key === " " && selected) { e.preventDefault(); void taskApi.complete(selected.id).then(load); } if (!typing && e.key === "Delete" && selected) void remove(selected.id); };
     addEventListener("keydown", handler); return () => removeEventListener("keydown", handler);
   });
   const remove = async (id: string) => { await taskApi.remove(id); setSelected(null); await load(); };
@@ -193,12 +194,13 @@ export default function App() {
   const regular = view === "today" ? tasks.filter(t => !t.due_date || t.due_date >= localDate()) : tasks;
   const toggleMini = async () => { const next = !mini; setMini(next); if (isTauri()) { const w = getCurrentWindow(); await w.setAlwaysOnTop(next); await w.setSize(new LogicalSize(next ? 430 : 1120, next ? 560 : 720)); }};
   const addList = async () => { const name = prompt("新列表名称"); if (!name?.trim()) return; const list = await taskApi.createList(name.trim()); setLists(x => [...x, list]); };
+  const deleteList = async (id: string) => { if (!confirm("删除列表后，其中任务将移动至收集箱。确定删除吗？")) return; await taskApi.deleteList(id); setLists(x => x.filter(l => l.id !== id)); if (view === `list:${id}`) setView("inbox"); };
   const createTag = async (name: string) => { const tag = await taskApi.createTag(name); setTags(x => [...x, tag]); return tag; };
   const row = (task: Task) => <TaskRow key={task.id} task={task} active={selected?.id === task.id} trash={view === "trash"} onSelect={() => setSelected(task)} onToggle={async () => { await taskApi.complete(task.id); await load(); }} onDelete={() => void remove(task.id)} onRestore={async () => { await taskApi.restore(task.id); await load(); }} onPurge={async () => { if (confirm("永久删除后无法恢复，确定继续吗？")) { await taskApi.purge(task.id); await load(); } }}/>;
 
   if (currentLabel === "quick") return <QuickAdd/>;
   return <div className={`app ${mini ? "mini" : ""}`}>
-    {!mini && <Sidebar view={view} setView={setView} lists={lists} tags={tags} overview={overview} onAddList={() => void addList()} onSettings={() => setSettingsOpen(true)}/>} 
+    {!mini && <Sidebar view={view} setView={setView} lists={lists} tags={tags} overview={overview} onAddList={() => void addList()} onDeleteList={id => void deleteList(id)} onSettings={() => setSettingsOpen(true)}/>} 
     <main className="main-pane">
       <header className="page-header">
         <div>{mini && <span className="mini-label">Task · </span>}<h1>{title}</h1><p>{subtitle}</p></div>
@@ -209,6 +211,7 @@ export default function App() {
         {loading ? <div className="loading"><span/><span/><span/></div> : !tasks.length ? <div className="empty"><CheckCircle2 size={34}/><h3>{view === "today" ? "今天没有任务" : "这里还是空的"}</h3><p>{view === "today" ? "享受一下没有待办的感觉。" : "添加一个任务，让事情开始流动。"}</p></div> : <>
           {!!overdue.length && <section><div className="group-title danger"><span>已过期</span><em>{overdue.length}</em></div>{overdue.map(row)}</section>}
           {!!regular.length && <section><div className="group-title"><span>{view === "today" ? "今天" : title}</span><em>{regular.length}</em></div>{regular.map(row)}</section>}
+          {hasMore && <button className="load-more" onClick={async () => { const next = await taskApi.query({ view, limit: 50, offset: tasks.length }); setTasks(x => [...x, ...next]); setHasMore(next.length === 50); }}>加载更多</button>}
         </>}
       </div>
       {view === "today" && !mini && <footer className="today-stats"><span><strong>{overview.completed_today}</strong> 今日完成</span><span><strong>{overview.pending_today}</strong> 仍待完成</span></footer>}

@@ -89,3 +89,27 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{auto_backup, open};
+    use std::fs;
+    use uuid::Uuid;
+
+    #[test]
+    fn migration_and_daily_backup_are_idempotent() {
+        let root = std::env::temp_dir().join(format!("task-test-{}", Uuid::new_v4()));
+        let db_path = root.join("task.db");
+        let conn = open(&db_path).expect("database should open");
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 1);
+        auto_backup(&conn, &root).expect("first backup should succeed");
+        auto_backup(&conn, &root).expect("same-day backup should be skipped safely");
+        let count = fs::read_dir(root.join("backups")).unwrap().count();
+        assert_eq!(count, 1);
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

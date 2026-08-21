@@ -76,6 +76,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .trash-row-icon { margin: 3px 3px 0; color: var(--faint); }
 .empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--faint); padding-bottom: 100px; }
 .empty svg { opacity: .35; }.empty h3 { margin: 14px 0 5px; font-size: 14px; font-weight: 500; color: var(--muted); }.empty p { margin: 0; font-size: 12px; }
+.load-more { display: block; margin: 18px auto; height: 31px; padding: 0 14px; border: 1px solid var(--border); border-radius: 7px; color: var(--muted); font-size: 11px; }.load-more:hover { background: var(--hover); color: var(--text); }
 .loading { height: 100%; display: flex; align-items: center; justify-content: center; gap: 5px; }.loading span { width: 5px; height: 5px; background: var(--faint); border-radius: 50%; animation: pulse 1s infinite; }.loading span:nth-child(2) { animation-delay: .15s; }.loading span:nth-child(3) { animation-delay: .3s; }
 @keyframes pulse { 50% { opacity: .25; transform: translateY(-2px); } }
 .today-stats { position: absolute; bottom: 0; left: 0; right: 0; height: 37px; padding: 0 34px; display: flex; align-items: center; gap: 18px; font-size: 10.5px; color: var(--faint); background: linear-gradient(transparent, var(--surface) 30%); }.today-stats strong { color: var(--muted); }

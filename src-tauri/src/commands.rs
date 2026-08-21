@@ -430,3 +430,32 @@ pub fn export_tasks(db: State<Db>, format: String) -> Result<String, String> {
         _ => Err("不支持的导出格式".into()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::next_date;
+
+    #[test]
+    fn recurrence_dates_are_calculated_locally() {
+        assert_eq!(
+            next_date("2026-08-21", "daily").as_deref(),
+            Some("2026-08-22")
+        );
+        assert_eq!(
+            next_date("2026-08-21", "weekdays").as_deref(),
+            Some("2026-08-24")
+        );
+        assert_eq!(
+            next_date("2026-08-21", "weekly").as_deref(),
+            Some("2026-08-28")
+        );
+        assert_eq!(
+            next_date("2026-01-31", "monthly").as_deref(),
+            Some("2026-02-28")
+        );
+        assert_eq!(
+            next_date("2024-02-29", "yearly").as_deref(),
+            Some("2025-02-28")
+        );
+    }
+}
