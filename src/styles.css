@@ -29,6 +29,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .nav-primary button.active, .side-item.active, .settings-link.active { background: var(--active); color: var(--text); font-weight: 500; }
 .nav-primary em { margin-left: auto; font-style: normal; font-size: 11px; background: var(--accent); color: white; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 9px; display: grid; place-items: center; }
 .side-section { margin-top: 22px; }
+.side-list-row { position: relative; display: flex; align-items: center; border-radius: 7px; }
+.side-list-row .side-item { padding-right: 30px; }
+.side-list-row.active { background: var(--active); }
+.side-list-row.active .side-item { color: var(--text); font-weight: 500; }
+.delete-list { position: absolute; right: 5px; width: 24px; height: 24px; display: none; place-items: center; border-radius: 5px; color: var(--faint); }
+.side-list-row:hover .delete-list { display: grid; }
+.delete-list:hover { background: var(--hover); color: var(--danger); }
 .side-label { height: 26px; padding: 0 9px; display: flex; align-items: center; justify-content: space-between; color: var(--faint); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; }
 .side-label button { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 5px; color: var(--muted); }
 .side-label button:hover { background: var(--hover); color: var(--text); }
@@ -82,8 +89,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 .detail-pane { width: 338px; border-left: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; }
 .detail-toolbar { flex: 0 0 54px; padding: 0 12px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 11.5px; }
+.detail-toolbar > div { display: flex; align-items: center; }
+.detail-toolbar button.active { color: var(--accent); background: var(--accent-soft); }
 .detail-scroll { overflow-y: auto; padding: 20px 22px 34px; }
 .detail-title { width: 100%; border: 0; outline: 0; background: transparent; font-size: 18px; font-weight: 600; letter-spacing: -.25px; padding: 3px 2px 12px; }
+.detail-title.invalid { color: var(--danger); }
 .description { width: 100%; border: 1px solid transparent; outline: 0; resize: vertical; background: color-mix(in srgb, var(--sidebar) 65%, transparent); border-radius: 8px; padding: 10px 11px; font-size: 12px; line-height: 1.65; min-height: 85px; }.description:focus { border-color: var(--border); background: transparent; }
 .field-grid { margin-top: 18px; border-top: 1px solid var(--border); }
 .field-grid label { min-height: 39px; border-bottom: 1px solid var(--border); display: grid; grid-template-columns: 84px 1fr; align-items: center; font-size: 11.5px; }
