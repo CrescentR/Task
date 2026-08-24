@@ -11,6 +11,7 @@ export interface Task {
   description: string;
   status: "pending" | "completed";
   priority: 1 | 2 | 3 | 4;
+  sort_order: number;
   list_id: string | null;
   list_name: string | null;
   due_date: string | null;
