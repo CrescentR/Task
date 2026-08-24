@@ -1,7 +1,9 @@
 use crate::models::{Overview, QueryInput, Subtask, Tag, Task, TaskInput, TaskList};
-use crate::Db;
+use crate::{database, DataLocation, Db};
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Row};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use tauri::State;
 use uuid::Uuid;
 
@@ -22,6 +24,7 @@ fn map_task(row: &Row<'_>) -> rusqlite::Result<Task> {
         description: row.get(2)?,
         status: row.get(3)?,
         priority: row.get(4)?,
+        sort_order: row.get(16)?,
         list_id: row.get(5)?,
         list_name: row.get(6)?,
         due_date: row.get(7)?,
@@ -38,7 +41,7 @@ fn map_task(row: &Row<'_>) -> rusqlite::Result<Task> {
     })
 }
 
-const SELECT: &str = "SELECT t.id,t.title,t.description,t.status,t.priority,t.list_id,l.name,t.due_date,t.due_time,t.reminder_minutes,t.recurrence,t.is_pinned,t.completed_at,t.created_at,t.updated_at,t.deleted_at FROM tasks t LEFT JOIN task_lists l ON l.id=t.list_id";
+const SELECT: &str = "SELECT t.id,t.title,t.description,t.status,t.priority,t.list_id,l.name,t.due_date,t.due_time,t.reminder_minutes,t.recurrence,t.is_pinned,t.completed_at,t.created_at,t.updated_at,t.deleted_at,t.sort_order FROM tasks t LEFT JOIN task_lists l ON l.id=t.list_id";
 
 fn hydrate(conn: &Connection, task: &mut Task) -> rusqlite::Result<()> {
     let mut tag_stmt = conn.prepare("SELECT g.id,g.name FROM tags g JOIN task_tags x ON x.tag_id=g.id WHERE x.task_id=? ORDER BY g.name")?;
@@ -91,7 +94,7 @@ fn query_inner(conn: &Connection, input: &QueryInput) -> rusqlite::Result<Vec<Ta
         let q = Value::Text(format!("%{}%", input.search.to_lowercase()));
         values.extend([q.clone(), q.clone(), q.clone(), q]);
     }
-    sql.push_str(" ORDER BY t.is_pinned DESC, CASE WHEN t.status='pending' AND t.due_date<date('now','localtime') THEN 0 ELSE 1 END, CASE WHEN t.due_time IS NULL THEN 1 ELSE 0 END, t.due_date, t.due_time, t.priority, t.created_at DESC LIMIT ? OFFSET ?");
+    sql.push_str(" ORDER BY t.is_pinned DESC, t.priority, t.sort_order, CASE WHEN t.status='pending' AND t.due_date<date('now','localtime') THEN 0 ELSE 1 END, CASE WHEN t.due_time IS NULL THEN 1 ELSE 0 END, t.due_date, t.due_time, t.created_at DESC LIMIT ? OFFSET ?");
     values.push(Value::Integer(if input.view == "export" {
         input.limit.clamp(1, 100_000)
     } else {
@@ -171,11 +174,69 @@ pub fn update_task(db: State<Db>, id: String, input: TaskInput) -> Result<Task, 
     }
     let mut conn = db.0.lock().map_err(err)?;
     let tx = conn.transaction().map_err(err)?;
-    tx.execute("UPDATE tasks SET title=?,description=?,priority=?,list_id=?,due_date=?,due_time=?,reminder_minutes=?,recurrence=?,is_pinned=?,notified_at=NULL,updated_at=? WHERE id=?",
+    tx.execute("UPDATE tasks SET title=?1,description=?2,priority=?3,list_id=?4,due_date=?5,due_time=?6,reminder_minutes=?7,recurrence=?8,is_pinned=?9,notified_at=CASE WHEN due_date IS NOT ?5 OR due_time IS NOT ?6 OR reminder_minutes IS NOT ?7 THEN NULL ELSE notified_at END,updated_at=?10 WHERE id=?11",
         params![input.title.trim(),input.description,input.priority.clamp(1,4),input.list_id,input.due_date,input.due_time,input.reminder_minutes,input.recurrence,input.is_pinned as i64,now(),id]).map_err(err)?;
     write_relations(&tx, &id, &input).map_err(err)?;
     tx.commit().map_err(err)?;
     fetch_one(&conn, &id).map_err(err)
+}
+
+#[tauri::command]
+pub fn acknowledge_reminders(db: State<Db>, ids: Vec<String>) -> Result<(), String> {
+    let mut conn = db.0.lock().map_err(err)?;
+    let tx = conn.transaction().map_err(err)?;
+    for id in ids {
+        tx.execute(
+            "UPDATE tasks SET notified_at=datetime('now','localtime') WHERE id=? AND notified_at IS NULL",
+            [id],
+        )
+        .map_err(err)?;
+    }
+    tx.commit().map_err(err)
+}
+
+fn reorder_tasks_inner(
+    conn: &mut Connection,
+    ordered_ids: &[String],
+    dragged_id: &str,
+    priority: i64,
+) -> Result<(), String> {
+    let unique_ids: HashSet<_> = ordered_ids.iter().collect();
+    if ordered_ids.is_empty()
+        || unique_ids.len() != ordered_ids.len()
+        || !ordered_ids.iter().any(|task_id| task_id == dragged_id)
+    {
+        return Err("任务排序数据无效".into());
+    }
+    let tx = conn.transaction().map_err(err)?;
+    let updated = tx
+        .execute(
+            "UPDATE tasks SET priority=?,updated_at=? WHERE id=? AND deleted_at IS NULL AND status='pending'",
+            params![priority.clamp(1, 4), now(), dragged_id],
+        )
+        .map_err(err)?;
+    if updated == 0 {
+        return Err("只能调整未完成任务的优先级".into());
+    }
+    for (index, task_id) in ordered_ids.iter().enumerate() {
+        tx.execute(
+            "UPDATE tasks SET sort_order=? WHERE id=? AND deleted_at IS NULL AND status='pending'",
+            params![index as i64, task_id],
+        )
+        .map_err(err)?;
+    }
+    tx.commit().map_err(err)
+}
+
+#[tauri::command]
+pub fn reorder_tasks(
+    db: State<Db>,
+    ordered_ids: Vec<String>,
+    dragged_id: String,
+    priority: i64,
+) -> Result<(), String> {
+    let mut conn = db.0.lock().map_err(err)?;
+    reorder_tasks_inner(&mut conn, &ordered_ids, &dragged_id, priority)
 }
 
 fn next_date(date: &str, recurrence: &str) -> Option<String> {
@@ -384,7 +445,11 @@ pub fn create_tag(db: State<Db>, name: String) -> Result<Tag, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::next_date;
+    use super::{display_path, next_date, query_inner, reorder_tasks_inner};
+    use crate::{database, models::QueryInput};
+    use rusqlite::params;
+    use std::{fs, path::Path};
+    use uuid::Uuid;
 
     #[test]
     fn monthly_recurrence_clamps_to_end_of_month() {
@@ -413,6 +478,65 @@ mod tests {
             Some("2026-08-24")
         );
     }
+
+    #[test]
+    fn daily_and_weekly_recurrence_advance_by_the_expected_interval() {
+        assert_eq!(
+            next_date("2026-08-21", "daily").as_deref(),
+            Some("2026-08-22")
+        );
+        assert_eq!(
+            next_date("2026-08-21", "weekly").as_deref(),
+            Some("2026-08-28")
+        );
+    }
+
+    #[test]
+    fn display_path_hides_windows_verbatim_prefixes() {
+        assert_eq!(display_path(Path::new(r"\\?\D:\Task")), r"D:\Task");
+        assert_eq!(
+            display_path(Path::new(r"\\?\UNC\server\tasks")),
+            r"\\server\tasks"
+        );
+    }
+
+    #[test]
+    fn priority_and_drag_order_are_persisted() {
+        let root = std::env::temp_dir().join(format!("task-reorder-test-{}", Uuid::new_v4()));
+        let mut conn = database::open(&root.join("task.db")).unwrap();
+        conn.execute(
+            "INSERT INTO tasks(id,title,priority,created_at,updated_at) VALUES(?,?,?,?,?)",
+            params!["high", "高优先级", 1, "2026-01-01", "2026-01-01"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks(id,title,priority,created_at,updated_at) VALUES(?,?,?,?,?)",
+            params!["low", "低优先级", 3, "2026-01-02", "2026-01-02"],
+        )
+        .unwrap();
+        let input = QueryInput {
+            view: "all".into(),
+            search: String::new(),
+            limit: 50,
+            offset: 0,
+        };
+        let before = query_inner(&conn, &input).unwrap();
+        assert_eq!(before[0].id, "high");
+
+        reorder_tasks_inner(
+            &mut conn,
+            &["low".to_string(), "high".to_string()],
+            "low",
+            1,
+        )
+        .unwrap();
+        let after = query_inner(&conn, &input).unwrap();
+        assert_eq!(after[0].id, "low");
+        assert_eq!(after[0].priority, 1);
+        assert_eq!(after[0].sort_order, 0);
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[tauri::command]
@@ -434,6 +558,54 @@ pub fn get_setting(db: State<Db>, key: String) -> Result<Option<String>, String>
 #[tauri::command]
 pub fn set_setting(db: State<Db>, key: String, value: String) -> Result<(), String> {
     db.0.lock().map_err(err)?.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value]).map(|_|()).map_err(err)
+}
+
+fn display_path(path: &Path) -> String {
+    let value = path.to_string_lossy();
+    if let Some(network_path) = value.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{network_path}");
+    }
+    value.strip_prefix(r"\\?\").unwrap_or(&value).to_string()
+}
+
+#[tauri::command]
+pub fn get_data_location(location: State<DataLocation>) -> Result<String, String> {
+    Ok(display_path(&location.0.lock().map_err(err)?))
+}
+
+#[tauri::command]
+pub fn move_data_location(
+    db: State<Db>,
+    location: State<DataLocation>,
+    path: String,
+) -> Result<String, String> {
+    let requested = PathBuf::from(path.trim());
+    if path.trim().is_empty() || !requested.is_absolute() {
+        return Err("请选择完整的数据文件夹路径".into());
+    }
+    std::fs::create_dir_all(&requested).map_err(err)?;
+    let target = requested.canonicalize().map_err(err)?;
+    let (current, config_dir) = {
+        let current = location.0.lock().map_err(err)?.clone();
+        (current, location.1.clone())
+    };
+    let current = current.canonicalize().unwrap_or(current);
+    if current == target {
+        return Ok(display_path(&target));
+    }
+    if target.starts_with(current.join("backups")) {
+        return Err("不能把数据目录放在当前 backups 文件夹中，请选择其他位置".into());
+    }
+
+    let mut active = db.0.lock().map_err(err)?;
+    let (new_conn, actual_dir) =
+        database::relocate(&active, &current, &target, &config_dir).map_err(err)?;
+    let old_conn = std::mem::replace(&mut *active, new_conn);
+    drop(old_conn);
+    drop(active);
+    *location.0.lock().map_err(err)? = actual_dir.clone();
+    database::cleanup_old_storage(&current, &actual_dir);
+    Ok(display_path(&actual_dir))
 }
 
 fn csv(value: &str) -> String {

@@ -8,6 +8,7 @@ const fallbackKey = "task.web.data";
 type WebData = { tasks: Task[]; lists: TaskList[]; tags: Tag[] };
 const webData = (): WebData => {
   const data: WebData = JSON.parse(localStorage.getItem(fallbackKey) || '{"tasks":[],"lists":[],"tags":[]}');
+  data.tasks = data.tasks.map((task, index) => ({ ...task, sort_order: task.sort_order ?? index }));
   const cutoff = Date.now() - 30 * 86_400_000;
   const tasks = data.tasks.filter(task => !task.deleted_at || new Date(task.deleted_at).getTime() >= cutoff);
   if (tasks.length !== data.tasks.length) {
@@ -64,14 +65,14 @@ export const taskApi = {
   async query(input: QueryInput): Promise<Task[]> {
     if (inTauri()) return invoke("query_tasks", { input });
     const q = (input.search || "").toLowerCase();
-    return webData().tasks.filter((t) => matchesView(t, input.view) && (!q || `${t.title} ${t.description} ${t.list_name || ""} ${t.tags.map(x => x.name).join(" ")}`.toLowerCase().includes(q))).slice(input.offset || 0, (input.offset || 0) + (input.limit || 50));
+    return webData().tasks.filter((t) => matchesView(t, input.view) && (!q || `${t.title} ${t.description} ${t.list_name || ""} ${t.tags.map(x => x.name).join(" ")}`.toLowerCase().includes(q))).sort((a, b) => Number(b.is_pinned) - Number(a.is_pinned) || a.priority - b.priority || a.sort_order - b.sort_order || b.created_at.localeCompare(a.created_at)).slice(input.offset || 0, (input.offset || 0) + (input.limit || 50));
   },
   async create(input: TaskInput): Promise<Task> {
     if (inTauri()) return invoke("create_task", { input });
     if (!input.title.trim()) throw new Error("任务标题不能为空");
     const data = webData();
     const id = crypto.randomUUID();
-    const task: Task = { id, title: input.title.trim(), description: input.description || "", status: "pending", priority: (input.priority || 4) as Task["priority"], list_id: input.list_id || null, list_name: data.lists.find(l => l.id === input.list_id)?.name || null, due_date: input.due_date || null, due_time: input.due_time || null, reminder_minutes: input.reminder_minutes ?? null, recurrence: input.recurrence || null, is_pinned: !!input.is_pinned, completed_at: null, created_at: iso(), updated_at: iso(), deleted_at: null, tags: data.tags.filter(t => input.tag_ids?.includes(t.id)), subtasks: (input.subtasks || []).filter(s => s.title.trim()).map((s, sort_order) => ({ ...s, id: s.id || crypto.randomUUID(), task_id: id, title: s.title.trim(), sort_order })) };
+    const task: Task = { id, title: input.title.trim(), description: input.description || "", status: "pending", priority: (input.priority || 4) as Task["priority"], sort_order: 0, list_id: input.list_id || null, list_name: data.lists.find(l => l.id === input.list_id)?.name || null, due_date: input.due_date || null, due_time: input.due_time || null, reminder_minutes: input.reminder_minutes ?? null, recurrence: input.recurrence || null, is_pinned: !!input.is_pinned, completed_at: null, created_at: iso(), updated_at: iso(), deleted_at: null, tags: data.tags.filter(t => input.tag_ids?.includes(t.id)), subtasks: (input.subtasks || []).filter(s => s.title.trim()).map((s, sort_order) => ({ ...s, id: s.id || crypto.randomUUID(), task_id: id, title: s.title.trim(), sort_order })) };
     data.tasks.unshift(task); saveWeb(data); return task;
   },
   async update(id: string, input: TaskInput): Promise<Task> {
@@ -81,6 +82,16 @@ export const taskApi = {
     if (!input.title.trim()) throw new Error("任务标题不能为空");
     data.tasks[i] = { ...data.tasks[i], title: input.title.trim(), description: input.description || "", priority: (input.priority || 4) as Task["priority"], list_id: input.list_id || null, list_name: data.lists.find(l => l.id === input.list_id)?.name || null, due_date: input.due_date || null, due_time: input.due_time || null, reminder_minutes: input.reminder_minutes ?? null, recurrence: input.recurrence || null, is_pinned: !!input.is_pinned, tags: data.tags.filter(t => input.tag_ids?.includes(t.id)), subtasks: (input.subtasks || []).filter(s => s.title.trim()).map((s, sort_order) => ({ ...s, id: s.id || crypto.randomUUID(), task_id: id, title: s.title.trim(), sort_order })), updated_at: iso() };
     saveWeb(data); return data.tasks[i];
+  },
+  async reorder(orderedIds: string[], draggedId: string, priority: number): Promise<void> {
+    if (inTauri()) return invoke("reorder_tasks", { orderedIds, draggedId, priority });
+    const data = webData();
+    data.tasks.forEach(task => {
+      const index = orderedIds.indexOf(task.id);
+      if (index >= 0) task.sort_order = index;
+      if (task.id === draggedId) task.priority = Math.max(1, Math.min(4, priority)) as Task["priority"];
+    });
+    saveWeb(data);
   },
   async complete(id: string): Promise<void> {
     if (inTauri()) return invoke("toggle_task", { id });
@@ -115,5 +126,13 @@ export const taskApi = {
     return `标题,描述,状态,优先级,列表,日期,时间,标签,创建时间\n${tasks.map(t => [csv(t.title), csv(t.description), t.status, t.priority, csv(t.list_name || "收集箱"), t.due_date || "", t.due_time || "", csv(t.tags.map(x => x.name).join(";")), t.created_at].join(",")).join("\n")}\n`;
   },
   async setting(key: string): Promise<string | null> { return inTauri() ? invoke("get_setting", { key }) : localStorage.getItem(`setting.${key}`); },
-  async setSetting(key: string, value: string): Promise<void> { if (inTauri()) return invoke("set_setting", { key, value }); localStorage.setItem(`setting.${key}`, value); }
+  async setSetting(key: string, value: string): Promise<void> { if (inTauri()) return invoke("set_setting", { key, value }); localStorage.setItem(`setting.${key}`, value); },
+  async dataLocation(): Promise<string> { return inTauri() ? invoke("get_data_location") : "浏览器本地存储（仅开发模式）"; },
+  async moveDataLocation(path: string): Promise<string> {
+    if (!inTauri()) throw new Error("请在桌面应用中更改数据位置");
+    return invoke("move_data_location", { path });
+  },
+  async acknowledgeReminders(ids: string[]): Promise<void> {
+    if (inTauri() && ids.length) await invoke("acknowledge_reminders", { ids });
+  }
 };

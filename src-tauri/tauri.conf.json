@@ -33,6 +33,20 @@
         "decorations": false,
         "alwaysOnTop": true,
         "skipTaskbar": true
+      },
+      {
+        "label": "reminder",
+        "title": "任务提醒",
+        "width": 360,
+        "height": 104,
+        "visible": false,
+        "resizable": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "transparent": true,
+        "shadow": false
       }
     ],
     "security": { "csp": null }

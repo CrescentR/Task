@@ -30,6 +30,7 @@ pub struct Task {
     pub description: String,
     pub status: String,
     pub priority: i64,
+    pub sort_order: i64,
     pub list_id: Option<String>,
     pub list_name: Option<String>,
     pub due_date: Option<String>,

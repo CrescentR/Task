@@ -1,6 +1,161 @@
 use chrono::Local;
 use rusqlite::{Connection, DatabaseName, Result};
-use std::{fs, path::Path, time::Duration};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, OpenOptions},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use uuid::Uuid;
+
+const LOCATION_FILE: &str = "data-location.json";
+
+#[derive(Serialize, Deserialize)]
+struct StorageConfig {
+    data_dir: PathBuf,
+}
+
+pub fn has_location_config(config_dir: &Path) -> bool {
+    config_dir.join(LOCATION_FILE).is_file()
+}
+
+pub fn is_writable_directory(dir: &Path) -> bool {
+    let existed = dir.exists();
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".task-write-test-{}", Uuid::new_v4()));
+    let writable = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .is_ok();
+    let _ = fs::remove_file(probe);
+    if !existed {
+        let _ = fs::remove_dir(dir);
+    }
+    writable
+}
+
+pub fn configured_data_dir(
+    config_dir: &Path,
+) -> std::result::Result<PathBuf, Box<dyn std::error::Error>> {
+    let config_path = config_dir.join(LOCATION_FILE);
+    if !config_path.exists() {
+        return Ok(config_dir.to_path_buf());
+    }
+    let config: StorageConfig = serde_json::from_slice(&fs::read(config_path)?)?;
+    if !config.data_dir.is_absolute() {
+        return Err("数据目录配置必须使用绝对路径".into());
+    }
+    Ok(config.data_dir)
+}
+
+fn persist_data_dir(
+    config_dir: &Path,
+    data_dir: &Path,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let config = StorageConfig {
+        data_dir: data_dir.to_path_buf(),
+    };
+    fs::write(
+        config_dir.join(LOCATION_FILE),
+        serde_json::to_vec_pretty(&config)?,
+    )?;
+    Ok(())
+}
+
+fn remove_database_files(dir: &Path) {
+    for name in ["task.db", "task.db-wal", "task.db-shm"] {
+        let _ = fs::remove_file(dir.join(name));
+    }
+}
+
+fn remove_created_storage(dir: &Path) {
+    remove_database_files(dir);
+    let _ = fs::remove_dir_all(dir.join("backups"));
+}
+
+fn copy_backup_history(
+    current_dir: &Path,
+    target_dir: &Path,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let source = current_dir.join("backups");
+    if !source.is_dir() {
+        return Ok(());
+    }
+    let target = target_dir.join("backups");
+    fs::create_dir_all(&target)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        if entry.path().extension().and_then(|value| value.to_str()) == Some("db") {
+            fs::copy(entry.path(), target.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn relocate(
+    conn: &Connection,
+    current_dir: &Path,
+    target_dir: &Path,
+    config_dir: &Path,
+) -> std::result::Result<(Connection, PathBuf), Box<dyn std::error::Error>> {
+    if !target_dir.is_absolute() {
+        return Err("请选择完整的数据文件夹路径".into());
+    }
+    fs::create_dir_all(target_dir)?;
+    let target_dir = target_dir.canonicalize()?;
+    let target_db = target_dir.join("task.db");
+    if target_db.exists() || target_dir.join("backups").exists() {
+        return Err("所选文件夹中已经存在 Task 数据或备份，请选择其他文件夹".into());
+    }
+
+    let temp_db = target_dir.join(format!(".task-migration-{}.db", Uuid::new_v4()));
+    if let Err(error) = conn.backup(DatabaseName::Main, &temp_db, None) {
+        let _ = fs::remove_file(&temp_db);
+        return Err(error.into());
+    }
+    if let Err(error) = fs::rename(&temp_db, &target_db) {
+        let _ = fs::remove_file(&temp_db);
+        return Err(error.into());
+    }
+
+    let new_conn = match open(&target_db) {
+        Ok(connection) => connection,
+        Err(error) => {
+            remove_created_storage(&target_dir);
+            return Err(error.into());
+        }
+    };
+    if let Err(error) = copy_backup_history(current_dir, &target_dir) {
+        drop(new_conn);
+        remove_created_storage(&target_dir);
+        return Err(error);
+    }
+    if let Err(error) = auto_backup(&new_conn, &target_dir) {
+        drop(new_conn);
+        remove_created_storage(&target_dir);
+        return Err(error);
+    }
+    if let Err(error) = persist_data_dir(config_dir, &target_dir) {
+        drop(new_conn);
+        remove_created_storage(&target_dir);
+        return Err(error);
+    }
+    Ok((new_conn, target_dir))
+}
+
+pub fn cleanup_old_storage(old_dir: &Path, new_dir: &Path) {
+    if old_dir == new_dir {
+        return;
+    }
+    remove_database_files(old_dir);
+    let backups = old_dir.join("backups");
+    if backups.is_dir() {
+        let _ = fs::remove_dir_all(backups);
+    }
+}
 
 pub fn open(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
@@ -92,4 +247,79 @@ fn migrate(conn: &Connection) -> Result<()> {
         "#)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        auto_backup, cleanup_old_storage, configured_data_dir, is_writable_directory, open,
+        relocate,
+    };
+    use std::fs;
+    use uuid::Uuid;
+
+    #[test]
+    fn migration_and_daily_backup_are_idempotent() {
+        let root = std::env::temp_dir().join(format!("task-test-{}", Uuid::new_v4()));
+        let db_path = root.join("task.db");
+        let conn = open(&db_path).expect("database should open");
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 1);
+        auto_backup(&conn, &root).expect("first backup should succeed");
+        auto_backup(&conn, &root).expect("same-day backup should be skipped safely");
+        let count = fs::read_dir(root.join("backups")).unwrap().count();
+        assert_eq!(count, 1);
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn database_can_be_relocated_and_reopened_from_persisted_location() {
+        let root = std::env::temp_dir().join(format!("task-location-test-{}", Uuid::new_v4()));
+        let config_dir = root.join("config");
+        let old_dir = root.join("old");
+        let new_dir = root.join("new");
+        fs::create_dir_all(&config_dir).unwrap();
+        let old_db = old_dir.join("task.db");
+        let conn = open(&old_db).unwrap();
+        conn.execute("INSERT INTO settings(key,value) VALUES('test','kept')", [])
+            .unwrap();
+
+        auto_backup(&conn, &old_dir).unwrap();
+        let (new_conn, actual_dir) = relocate(&conn, &old_dir, &new_dir, &config_dir).unwrap();
+        let value: String = new_conn
+            .query_row("SELECT value FROM settings WHERE key='test'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(value, "kept");
+        assert_eq!(configured_data_dir(&config_dir).unwrap(), actual_dir);
+        assert_eq!(fs::read_dir(actual_dir.join("backups")).unwrap().count(), 1);
+
+        drop(conn);
+        drop(new_conn);
+        let reopened_dir = configured_data_dir(&config_dir).unwrap();
+        let reopened = open(&reopened_dir.join("task.db")).unwrap();
+        let reopened_value: String = reopened
+            .query_row("SELECT value FROM settings WHERE key='test'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(reopened_value, "kept");
+        drop(reopened);
+        cleanup_old_storage(&old_dir, &actual_dir);
+        assert!(!old_db.exists());
+        assert!(!old_dir.join("backups").exists());
+        assert!(actual_dir.join("task.db").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn writable_directory_probe_leaves_no_files_behind() {
+        let root = std::env::temp_dir().join(format!("task-write-test-{}", Uuid::new_v4()));
+        assert!(is_writable_directory(&root));
+        assert!(!root.exists());
+    }
 }
