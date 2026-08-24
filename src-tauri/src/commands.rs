@@ -79,6 +79,7 @@ fn query_inner(conn: &Connection, input: &QueryInput) -> rusqlite::Result<Vec<Ta
         "today" => "t.deleted_at IS NULL AND t.status='pending' AND t.due_date IS NOT NULL AND t.due_date<=date('now','localtime')".to_string(),
         "inbox" => "t.deleted_at IS NULL AND t.status='pending' AND t.list_id IS NULL".to_string(),
         "upcoming" => "t.deleted_at IS NULL AND t.status='pending' AND t.due_date>date('now','localtime') AND t.due_date<=date('now','localtime','+30 day')".to_string(),
+        "search" => "t.deleted_at IS NULL".to_string(),
         "export" => "t.deleted_at IS NULL".to_string(),
         v if v.starts_with("list:") => { values.push(Value::Text(v[5..].to_string())); "t.deleted_at IS NULL AND t.status='pending' AND t.list_id=?".to_string() },
         v if v.starts_with("tag:") => { values.push(Value::Text(v[4..].to_string())); "t.deleted_at IS NULL AND t.status='pending' AND EXISTS(SELECT 1 FROM task_tags tt WHERE tt.task_id=t.id AND tt.tag_id=?)".to_string() },
@@ -189,11 +190,24 @@ fn next_date(date: &str, recurrence: &str) -> Option<String> {
             x
         }
         "weekly" => d + Duration::days(7),
-        "monthly" => d.checked_add_months(chrono::Months::new(1))?,
-        "yearly" => d.checked_add_months(chrono::Months::new(12))?,
+        "monthly" => add_months_clamped(d, 1)?,
+        "yearly" => add_months_clamped(d, 12)?,
         _ => return None,
     };
     Some(n.format("%Y-%m-%d").to_string())
+}
+
+fn add_months_clamped(date: NaiveDate, months: u32) -> Option<NaiveDate> {
+    let month_index = date.month0().checked_add(months)?;
+    let year = date.year().checked_add((month_index / 12) as i32)?;
+    let month = month_index % 12 + 1;
+    let next_month = if month == 12 {
+        NaiveDate::from_ymd_opt(year.checked_add(1)?, 1, 1)?
+    } else {
+        NaiveDate::from_ymd_opt(year, month + 1, 1)?
+    };
+    let last_day = next_month.pred_opt()?.day();
+    NaiveDate::from_ymd_opt(year, month, date.day().min(last_day))
 }
 
 #[tauri::command]
@@ -284,13 +298,29 @@ pub fn get_lists(db: State<Db>) -> Result<Vec<TaskList>, String> {
 }
 #[tauri::command]
 pub fn create_list(db: State<Db>, name: String) -> Result<TaskList, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("列表名称不能为空".into());
+    }
+    let conn = db.0.lock().map_err(err)?;
+    let sort_order = conn
+        .query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM task_lists",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
     let list = TaskList {
         id: new_uuid(),
-        name: name.trim().to_string(),
+        name: name.to_string(),
         icon: "list".into(),
-        sort_order: 0,
+        sort_order,
     };
-    db.0.lock().map_err(err)?.execute("INSERT INTO task_lists(id,name,icon,sort_order) VALUES(?,?,?,(SELECT count(*) FROM task_lists))",params![list.id,list.name,list.icon]).map_err(err)?;
+    conn.execute(
+        "INSERT INTO task_lists(id,name,icon,sort_order) VALUES(?,?,?,?)",
+        params![list.id, list.name, list.icon, list.sort_order],
+    )
+    .map_err(err)?;
     Ok(list)
 }
 #[tauri::command]
@@ -324,17 +354,17 @@ pub fn get_tags(db: State<Db>) -> Result<Vec<Tag>, String> {
 #[tauri::command]
 pub fn create_tag(db: State<Db>, name: String) -> Result<Tag, String> {
     let conn = db.0.lock().map_err(err)?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("标签名称不能为空".into());
+    }
     if let Some(tag) = conn
-        .query_row(
-            "SELECT id,name FROM tags WHERE name=?",
-            [name.trim()],
-            |r| {
-                Ok(Tag {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                })
-            },
-        )
+        .query_row("SELECT id,name FROM tags WHERE name=?", [name], |r| {
+            Ok(Tag {
+                id: r.get(0)?,
+                name: r.get(1)?,
+            })
+        })
         .optional()
         .map_err(err)?
     {
@@ -342,7 +372,7 @@ pub fn create_tag(db: State<Db>, name: String) -> Result<Tag, String> {
     }
     let tag = Tag {
         id: new_uuid(),
-        name: name.trim().to_string(),
+        name: name.to_string(),
     };
     conn.execute(
         "INSERT INTO tags(id,name) VALUES(?,?)",
@@ -350,6 +380,39 @@ pub fn create_tag(db: State<Db>, name: String) -> Result<Tag, String> {
     )
     .map_err(err)?;
     Ok(tag)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_date;
+
+    #[test]
+    fn monthly_recurrence_clamps_to_end_of_month() {
+        assert_eq!(
+            next_date("2025-01-31", "monthly").as_deref(),
+            Some("2025-02-28")
+        );
+        assert_eq!(
+            next_date("2024-01-31", "monthly").as_deref(),
+            Some("2024-02-29")
+        );
+    }
+
+    #[test]
+    fn yearly_recurrence_clamps_leap_day() {
+        assert_eq!(
+            next_date("2024-02-29", "yearly").as_deref(),
+            Some("2025-02-28")
+        );
+    }
+
+    #[test]
+    fn weekday_recurrence_skips_weekend() {
+        assert_eq!(
+            next_date("2026-08-21", "weekdays").as_deref(),
+            Some("2026-08-24")
+        );
+    }
 }
 
 #[tauri::command]

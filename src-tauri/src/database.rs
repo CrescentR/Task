@@ -11,6 +11,10 @@ pub fn open(path: &Path) -> Result<Connection> {
         "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;",
     )?;
     migrate(&conn)?;
+    conn.execute(
+        "DELETE FROM tasks WHERE deleted_at IS NOT NULL AND datetime(deleted_at) < datetime('now','localtime','-30 days')",
+        [],
+    )?;
     Ok(conn)
 }
 

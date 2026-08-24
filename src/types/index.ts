@@ -1,4 +1,5 @@
 export type ViewKey = "today" | "inbox" | "upcoming" | "all" | "completed" | "trash" | `list:${string}` | `tag:${string}`;
+export type QueryView = ViewKey | "search";
 
 export interface TaskList { id: string; name: string; icon: string; sort_order: number }
 export interface Tag { id: string; name: string }
@@ -39,5 +40,5 @@ export interface TaskInput {
   subtasks?: Pick<Subtask, "id" | "title" | "completed" | "sort_order">[];
 }
 
-export interface QueryInput { view: ViewKey; search?: string; limit?: number; offset?: number }
+export interface QueryInput { view: QueryView; search?: string; limit?: number; offset?: number }
 export interface Overview { pending_today: number; completed_today: number; overdue: number }
