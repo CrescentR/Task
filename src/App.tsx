@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive, CalendarDays, Check, CheckCircle2, Circle, Clock3, Download,
-  Inbox, List, Menu, Moon, PanelRightClose, Pin, Plus, Search, Settings,
-  Sun, Tag as TagIcon, Trash2, Undo2, X, Zap
+  Expand, Inbox, List, Minimize2, Moon, PanelRightClose, Pin, Plus, Search,
+  Settings, Sun, Tag as TagIcon, Trash2, Undo2, X, Zap
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LogicalSize } from "@tauri-apps/api/dpi";
@@ -90,7 +90,7 @@ function Sidebar({ view, setView, lists, tags, overview, onAddList, onDeleteList
   </aside>;
 }
 
-function AddTask({ view, inputRef, onCreated }: { view: ViewKey; inputRef: { current: HTMLInputElement | null }; onCreated: (t: Task) => void }) {
+function AddTask({ view, inputRef, onCreated, compact = false }: { view: ViewKey; inputRef: { current: HTMLInputElement | null }; onCreated: (t: Task) => void; compact?: boolean }) {
   const [value, setValue] = useState(""); const [expanded, setExpanded] = useState(false);
   const [date, setDate] = useState<string | null>(view === "today" ? localDate() : null);
   const [priority, setPriority] = useState(4);
@@ -104,8 +104,8 @@ function AddTask({ view, inputRef, onCreated }: { view: ViewKey; inputRef: { cur
     setValue(""); setPriority(4); setDate(view === "today" ? localDate() : null); onCreated(task);
   };
   return <div className={`add-task ${expanded ? "expanded" : ""}`}>
-    <div className="add-main"><Plus size={19}/><input ref={inputRef} value={value} placeholder="添加任务，按 Enter 创建" onFocus={() => setExpanded(true)} onChange={e => setValue(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void submit(); if (e.key === "Escape") { setValue(""); setExpanded(false); } }}/><span className="shortcut">Ctrl N</span></div>
-    {expanded && <div className="add-options">
+    <div className="add-main"><Plus size={19}/><input ref={inputRef} value={value} placeholder={compact ? "添加待办，回车保存…" : "添加任务，按 Enter 创建"} onFocus={() => !compact && setExpanded(true)} onChange={e => setValue(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void submit(); if (e.key === "Escape") { setValue(""); setExpanded(false); } }}/><span className="shortcut">Ctrl N</span></div>
+    {expanded && !compact && <div className="add-options">
       <button className={date === localDate() ? "selected" : ""} onClick={() => setDate(date === localDate() ? null : localDate())}><CalendarDays size={14}/>今天</button>
       <input aria-label="日期" type="date" value={date || ""} onChange={e => setDate(e.target.value || null)} />
       <select aria-label="优先级" value={priority} onChange={e => setPriority(Number(e.target.value))}><option value="4">无优先级</option><option value="3">P3 普通</option><option value="2">P2 较高</option><option value="1">P1 重要</option></select>
@@ -186,7 +186,7 @@ function SettingsDialog({ open, onClose, theme, setTheme }: { open: boolean; onC
   if (!open) return null;
   return <div className="modal-backdrop" onMouseDown={onClose}><div className="settings-dialog" onMouseDown={e => e.stopPropagation()}><aside>{tabs.map(t => <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>{t}</button>)}</aside><section><header><h2>{tab}</h2><button onClick={onClose}><X size={18}/></button></header>
     {tab === "外观" && <div className="settings-group"><h3>主题</h3><div className="theme-options"><button className={theme === "light" ? "active" : ""} onClick={() => setTheme("light")}><Sun/>浅色</button><button className={theme === "dark" ? "active" : ""} onClick={() => setTheme("dark")}><Moon/>深色</button><button className={theme === "system" ? "active" : ""} onClick={() => setTheme("system")}><Settings/>跟随系统</button></div></div>}
-    {tab === "快捷键" && <div className="shortcut-list">{[["快速添加","Ctrl + Alt + T"],["新建任务","Ctrl + N"],["搜索","Ctrl + K"],["今天","Ctrl + 1"],["收集箱","Ctrl + 2"],["即将到来","Ctrl + 3"]].map(x => <div key={x[0]}><span>{x[0]}</span><kbd>{x[1]}</kbd></div>)}</div>}
+    {tab === "快捷键" && <div className="shortcut-list">{[["快速添加","Ctrl + Alt + T"],["切换待办小窗","Ctrl + Shift + M"],["新建任务","Ctrl + N"],["搜索","Ctrl + K"],["今天","Ctrl + 1"],["收集箱","Ctrl + 2"],["即将到来","Ctrl + 3"]].map(x => <div key={x[0]}><span>{x[0]}</span><kbd>{x[1]}</kbd></div>)}</div>}
     {tab === "数据" && <div className="settings-group"><h3>导出任务</h3><p>数据完全保存在本机。你可以随时导出一份可读副本。</p><div className="export-buttons"><button onClick={() => void exportFile("json")}><Download size={15}/>JSON</button><button onClick={() => void exportFile("csv")}><Download size={15}/>CSV</button><button onClick={() => void exportFile("markdown")}><Download size={15}/>Markdown</button></div></div>}
     {tab === "关于" && <div className="about"><span className="brand-mark large">T</span><h2>Task</h2><p>Version 0.1.0</p><small>A tiny task manager for desktop.</small></div>}
   </section></div></div>;
@@ -200,6 +200,8 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false); const [settingsOpen, setSettingsOpen] = useState(false);
   const [theme, setThemeState] = useState("system"); const [mini, setMini] = useState(false);
   const addTaskInputRef = useRef<HTMLInputElement>(null);
+  const regularWindowSize = useRef<LogicalSize | null>(null);
+  const regularView = useRef<ViewKey>("today");
 
   const load = useCallback(async () => { setLoading(true); try { const [rows, info] = await Promise.all([taskApi.query({ view, limit: 50 }), taskApi.overview()]); setTasks(rows); setOverview(info); } finally { setLoading(false); } }, [view]);
   const changeView = useCallback((next: ViewKey) => { setSelected(null); setView(next); }, []);
@@ -217,30 +219,54 @@ export default function App() {
     apply(); media.addEventListener("change", apply); return () => media.removeEventListener("change", apply);
   }, [theme]);
   const setTheme = (v: string) => { setThemeState(v); void taskApi.setSetting("theme", v); };
+  const toggleMini = useCallback(async () => {
+    const next = !mini;
+    if (next) {
+      regularView.current = view;
+      setSelected(null);
+      changeView("today");
+    } else {
+      changeView(regularView.current);
+    }
+    setMini(next);
+    if (isTauri()) {
+      const window = getCurrentWindow();
+      if (next) {
+        const [size, scaleFactor] = await Promise.all([window.innerSize(), window.scaleFactor()]);
+        regularWindowSize.current = size.toLogical(scaleFactor);
+        await window.setMinSize(new LogicalSize(380, 480));
+        await window.setSize(new LogicalSize(410, 600));
+      } else {
+        await window.setSize(regularWindowSize.current || new LogicalSize(1120, 720));
+        await window.setMinSize(new LogicalSize(680, 480));
+      }
+      await window.setAlwaysOnTop(next);
+    }
+  }, [changeView, mini, view]);
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => { const typing = ["INPUT","TEXTAREA","SELECT"].includes((e.target as HTMLElement).tagName); if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); setSearchOpen(true); } if (e.ctrlKey && e.key.toLowerCase() === "n") { e.preventDefault(); if (view === "completed" || view === "trash") changeView("today"); setTimeout(() => addTaskInputRef.current?.focus(), 0); } if (e.ctrlKey && e.key === "1") changeView("today"); if (e.ctrlKey && e.key === "2") changeView("inbox"); if (e.ctrlKey && e.key === "3") changeView("upcoming"); if (e.key === "Escape") { setSearchOpen(false); setSettingsOpen(false); } if (!typing && e.key === "Delete" && selected && view !== "trash") void remove(selected.id); };
+    const handler = (e: KeyboardEvent) => { const typing = ["INPUT","TEXTAREA","SELECT"].includes((e.target as HTMLElement).tagName); if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "m") { e.preventDefault(); void toggleMini(); } else if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); setSearchOpen(true); } if (e.ctrlKey && e.key.toLowerCase() === "n") { e.preventDefault(); if (view === "completed" || view === "trash") changeView("today"); setTimeout(() => addTaskInputRef.current?.focus(), 0); } if (e.ctrlKey && e.key === "1") changeView("today"); if (e.ctrlKey && e.key === "2") changeView("inbox"); if (e.ctrlKey && e.key === "3" && !mini) changeView("upcoming"); if (e.key === "Escape") { setSearchOpen(false); setSettingsOpen(false); } if (!typing && e.key === "Delete" && selected && view !== "trash") void remove(selected.id); };
     addEventListener("keydown", handler); return () => removeEventListener("keydown", handler);
-  }, [changeView, selected, view]);
+  }, [changeView, mini, selected, toggleMini, view]);
   const remove = async (id: string) => { await taskApi.remove(id); setSelected(null); await load(); };
   const title = view.startsWith("list:") ? lists.find(l => l.id === view.slice(5))?.name || "列表" : view.startsWith("tag:") ? `#${tags.find(t => t.id === view.slice(4))?.name || "标签"}` : viewMeta[view].title;
   const subtitle = viewMeta[view]?.subtitle || `${tasks.length} 个任务`;
   const overdue = view === "today" ? tasks.filter(t => t.due_date && t.due_date < localDate()) : [];
   const regular = view === "today" ? tasks.filter(t => !t.due_date || t.due_date >= localDate()) : tasks;
-  const toggleMini = async () => { const next = !mini; setMini(next); if (isTauri()) { const w = getCurrentWindow(); await w.setAlwaysOnTop(next); await w.setSize(new LogicalSize(next ? 430 : 1120, next ? 560 : 720)); }};
   const addList = async () => { const name = prompt("新列表名称"); if (!name?.trim()) return; try { const list = await taskApi.createList(name.trim()); setLists(x => [...x, list]); } catch (error) { alert(String(error)); } };
   const deleteList = async (list: TaskList) => { if (!confirm(`删除列表“${list.name}”？其中的任务会移至收集箱。`)) return; await taskApi.deleteList(list.id); setLists(x => x.filter(item => item.id !== list.id)); if (view === `list:${list.id}`) changeView("inbox"); await load(); };
   const createTag = async (name: string) => { const tag = await taskApi.createTag(name); setTags(x => x.some(item => item.id === tag.id) ? x : [...x, tag]); return tag; };
-  const row = (task: Task) => <TaskRow key={task.id} task={task} active={selected?.id === task.id} trash={view === "trash"} onSelect={() => setSelected(task)} onToggle={async () => { await taskApi.complete(task.id); if (selected?.id === task.id) setSelected(null); await load(); }} onDelete={() => void remove(task.id)} onRestore={async () => { await taskApi.restore(task.id); setSelected(null); await load(); }} onPurge={async () => { if (confirm("永久删除后无法恢复，确定继续吗？")) { await taskApi.purge(task.id); setSelected(null); await load(); } }}/>;
+  const row = (task: Task) => <TaskRow key={task.id} task={task} active={!mini && selected?.id === task.id} trash={view === "trash"} onSelect={() => { if (!mini) setSelected(task); }} onToggle={async () => { await taskApi.complete(task.id); if (selected?.id === task.id) setSelected(null); await load(); }} onDelete={() => void remove(task.id)} onRestore={async () => { await taskApi.restore(task.id); setSelected(null); await load(); }} onPurge={async () => { if (confirm("永久删除后无法恢复，确定继续吗？")) { await taskApi.purge(task.id); setSelected(null); await load(); } }}/>;
 
   if (currentLabel === "quick") return <QuickAdd/>;
   return <div className={`app ${mini ? "mini" : ""}`}>
     {!mini && <Sidebar view={view} setView={changeView} lists={lists} tags={tags} overview={overview} onAddList={() => void addList()} onDeleteList={list => void deleteList(list)} onSettings={() => setSettingsOpen(true)}/>}
     <main className="main-pane">
-      <header className="page-header">
-        <div>{mini && <span className="mini-label">Task · </span>}<h1>{title}</h1><p>{subtitle}</p></div>
-        <div className="header-actions"><button title="搜索 (Ctrl+K)" onClick={() => setSearchOpen(true)}><Search size={18}/></button><button title={mini ? "退出 Mini 模式" : "Mini 模式"} onClick={() => void toggleMini()}><Menu size={18}/></button></div>
+      <header className="page-header" data-tauri-drag-region={mini ? true : undefined}>
+        <div>{mini && <span className="mini-label">Task</span>}<h1>{mini ? `${view === "today" ? overview.pending_today : tasks.length} 项待办` : title}</h1><p>{subtitle}</p></div>
+        <div className="header-actions">{!mini && <button title="搜索 (Ctrl+K)" onClick={() => setSearchOpen(true)}><Search size={18}/></button>}<button title={mini ? "退出小窗 (Ctrl+Shift+M)" : "打开待办小窗 (Ctrl+Shift+M)"} onClick={() => void toggleMini()}>{mini ? <Expand size={17}/> : <Minimize2 size={18}/>}</button></div>
       </header>
-      {view !== "completed" && view !== "trash" && <AddTask view={view} inputRef={addTaskInputRef} onCreated={() => void load()}/>}
+      {mini && <nav className="mini-tabs" aria-label="小窗任务范围"><button className={view === "today" ? "active" : ""} onClick={() => changeView("today")}>今天</button><button className={view === "inbox" ? "active" : ""} onClick={() => changeView("inbox")}>收集箱</button></nav>}
+      {view !== "completed" && view !== "trash" && <AddTask compact={mini} view={view} inputRef={addTaskInputRef} onCreated={() => void load()}/>}
       <div className="task-list">
         {loading ? <div className="loading"><span/><span/><span/></div> : !tasks.length ? <div className="empty"><CheckCircle2 size={34}/><h3>{view === "today" ? "今天没有任务" : "这里还是空的"}</h3><p>{view === "today" ? "享受一下没有待办的感觉。" : "添加一个任务，让事情开始流动。"}</p></div> : <>
           {!!overdue.length && <section><div className="group-title danger"><span>已过期</span><em>{overdue.length}</em></div>{overdue.map(row)}</section>}
@@ -248,6 +274,7 @@ export default function App() {
         </>}
       </div>
       {view === "today" && !mini && <footer className="today-stats"><span><strong>{overview.completed_today}</strong> 今日完成</span><span><strong>{overview.pending_today}</strong> 仍待完成</span></footer>}
+      {mini && <footer className="mini-footer"><span><CheckCircle2 size={13}/>{overview.completed_today} 项已完成</span><span>Ctrl N 快速添加</span></footer>}
     </main>
     {selected && !mini && view !== "trash" && <DetailPane task={selected} lists={lists} allTags={tags} onClose={() => setSelected(null)} onSaved={saved => { setSelected(saved); setTasks(rows => (taskMatchesView(saved, view) ? rows.map(task => task.id === saved.id ? saved : task) : rows.filter(task => task.id !== saved.id)).sort((a, b) => Number(b.is_pinned) - Number(a.is_pinned))); void taskApi.overview().then(setOverview); }} onDelete={() => void remove(selected.id)} onCreateTag={createTag}/>}
     <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} onPick={task => { setView(task.status === "completed" ? "completed" : "all"); setSelected(task); }}/>

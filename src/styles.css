@@ -121,7 +121,35 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .quick-brand { height: 24px; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 10.5px; font-weight: 600; padding: 0 5px; }
 .quick-input-wrap { height: 57px; display: flex; align-items: center; gap: 10px; padding: 0 14px; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 3px 14px rgba(0,0,0,.06); color: var(--accent); }.quick-input-wrap input { flex: 1; border: 0; outline: 0; background: transparent; font-size: 14px; }.quick-input-wrap kbd { color: var(--faint); border: 1px solid var(--border); padding: 3px 5px; border-radius: 4px; font: 9px Inter; }.quick-input-wrap .success { color: #4b9c77; }
 
-.app.mini { display: block; }.app.mini .main-pane { height: 100%; }.app.mini .page-header { height: 86px; padding: 21px 24px 10px; }.app.mini .page-header h1 { font-size: 18px; }.app.mini .page-header p { display: none; }.mini-label { font-size: 18px; font-weight: 400; color: var(--muted); }.app.mini .add-task { margin: 0 20px 8px; }.app.mini .add-options, .app.mini .shortcut, .app.mini .task-meta, .app.mini .row-actions, .app.mini .group-title em { display: none; }.app.mini .task-list { padding: 2px 13px 20px; }.app.mini .task-row { min-height: 43px; padding: 8px; }.app.mini .group-title { height: 30px; }
+.app.mini { display: block; border: 1px solid var(--border); background: var(--surface); }
+.app.mini .main-pane { height: 100%; }
+.app.mini .page-header { height: 75px; padding: 16px 18px 8px; align-items: center; }
+.app.mini .page-header > div:first-child { pointer-events: none; display: flex; align-items: baseline; gap: 8px; }
+.app.mini .page-header h1 { font-size: 13px; color: var(--muted); font-weight: 500; letter-spacing: 0; }
+.app.mini .page-header p { display: none; }
+.app.mini .header-actions button { position: relative; z-index: 1; }
+.mini-label { font-size: 19px; font-weight: 700; letter-spacing: -.5px; color: var(--text); }
+.mini-tabs { display: flex; gap: 4px; padding: 0 18px 10px; flex: 0 0 auto; }
+.mini-tabs button { height: 29px; padding: 0 13px; border-radius: 7px; color: var(--muted); font-size: 11.5px; }
+.mini-tabs button:hover { background: var(--hover); color: var(--text); }
+.mini-tabs button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.app.mini .add-task { margin: 0 18px 10px; border-radius: 9px; }
+.app.mini .add-main { height: 43px; padding: 0 12px; }
+.app.mini .add-main input { font-size: 13px; }
+.app.mini .add-options, .app.mini .shortcut, .app.mini .row-actions, .app.mini .group-title em { display: none; }
+.app.mini .task-list { padding: 0 10px 42px; }
+.app.mini .task-row { min-height: 47px; padding: 8px; align-items: center; }
+.app.mini .task-row .check { margin-top: 0; }
+.app.mini .task-title { font-size: 13px; }
+.app.mini .task-meta { min-height: 0; margin-top: 1px; gap: 6px; }
+.app.mini .task-meta span { font-size: 9.5px; }
+.app.mini .task-meta span:nth-child(n+3) { display: none; }
+.app.mini .group-title { height: 29px; padding: 0 9px; font-size: 10.5px; }
+.app.mini .empty { padding: 0 0 35px; }
+.app.mini .empty h3 { margin-top: 9px; }
+.app.mini .empty p { display: none; }
+.mini-footer { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; height: 34px; padding: 0 18px; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); background: color-mix(in srgb, var(--surface) 94%, transparent); color: var(--faint); font-size: 9.5px; backdrop-filter: blur(8px); }
+.mini-footer span { display: flex; align-items: center; gap: 5px; }
 
 @media (max-width: 860px) { .app { grid-template-columns: 204px minmax(360px,1fr); }.detail-pane { position: fixed; z-index: 10; top: 0; bottom: 0; right: 0; box-shadow: var(--shadow); }.page-header { padding-left: 25px; padding-right: 25px; }.add-task { margin-left: 25px; margin-right: 25px; } }
 @media (max-width: 640px) { .app { grid-template-columns: 1fr; }.sidebar { display: none; }.parse-hint { display: none; } }
