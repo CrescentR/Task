@@ -329,6 +329,68 @@ function DetailPane({ task, lists, allTags, onClose, onSaved, onDelete, onCreate
   </aside>;
 }
 
+function ListEditorDialog({ lists, onClose, onCreate }: {
+  lists: TaskList[]; onClose: () => void; onCreate: (name: string) => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const trimmed = name.trim();
+  const duplicate = lists.some(list => list.name === trimmed);
+  const submit = async () => {
+    if (!trimmed) { setError("请输入列表名称"); return; }
+    if (duplicate) { setError("列表名称已存在"); return; }
+    setBusy(true);
+    try { await onCreate(trimmed); onClose(); }
+    catch (caught) { setError(String(caught).replace(/^Error:\s*/, "")); setBusy(false); }
+  };
+  return <div className="modal-backdrop center" onMouseDown={onClose}>
+    <div className="list-dialog" role="dialog" aria-labelledby="list-editor-title" onMouseDown={e => e.stopPropagation()}>
+      <header>
+        <div className="list-dialog-icon"><List size={18}/></div>
+        <div><h2 id="list-editor-title">新建列表</h2><p>把同一类任务放在一起</p></div>
+        <button type="button" title="关闭" onClick={onClose}><X size={16}/></button>
+      </header>
+      <div className="list-preview">
+        <span className={`list-dot c${lists.length % 5}`}/>
+        <span className={trimmed ? "" : "placeholder"}>{trimmed || "未命名列表"}</span>
+      </div>
+      <label>
+        <span>名称</span>
+        <input autoFocus maxLength={32} value={name} placeholder="例如：工作、购物、学习" aria-invalid={!!error || duplicate} onChange={e => { setName(e.target.value); setError(""); }} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); void submit(); } if (e.key === "Escape") onClose(); }}/>
+      </label>
+      {(error || duplicate) && <small className="list-dialog-error">{error || "这个名称已经用过了"}</small>}
+      <footer>
+        <button type="button" onClick={onClose}>取消</button>
+        <button type="button" className={`primary ${busy ? "busy" : ""}`} disabled={!trimmed || duplicate || busy} onClick={() => void submit()}>{busy ? <LoaderCircle size={14}/> : <Plus size={14}/>}创建</button>
+      </footer>
+    </div>
+  </div>;
+}
+
+function ListDeleteDialog({ list, onClose, onConfirm }: { list: TaskList; onClose: () => void; onConfirm: (list: TaskList) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    setBusy(true);
+    try { await onConfirm(list); }
+    catch { setBusy(false); }
+  };
+  return <div className="modal-backdrop center" onMouseDown={onClose}>
+    <div className="list-dialog" role="dialog" aria-labelledby="list-delete-title" onMouseDown={e => e.stopPropagation()}>
+      <header>
+        <div className="list-dialog-icon danger"><Trash2 size={17}/></div>
+        <div><h2 id="list-delete-title">删除列表</h2><p>这个操作不会删除任务</p></div>
+        <button type="button" title="关闭" onClick={onClose}><X size={16}/></button>
+      </header>
+      <p className="list-delete-copy">删除「{list.name}」后，其中的任务会移到收集箱。</p>
+      <footer>
+        <button type="button" autoFocus onClick={onClose}>取消</button>
+        <button type="button" className={`danger ${busy ? "busy" : ""}`} disabled={busy} onClick={() => void submit()}>{busy ? <LoaderCircle size={14}/> : <Trash2 size={14}/>}删除列表</button>
+      </footer>
+    </div>
+  </div>;
+}
+
 function SearchDialog({ open, onClose, onPick }: { open: boolean; onClose: () => void; onPick: (t: Task) => void }) {
   const [query, setQuery] = useState(""); const [results, setResults] = useState<Task[]>([]);
   useEffect(() => { if (!open) return; const timer = setTimeout(() => void taskApi.query({ view: "search", search: query, limit: 50 }).then(setResults), 120); return () => clearTimeout(timer); }, [open, query]);
@@ -382,6 +444,7 @@ function MainApp() {
   const [selected, setSelected] = useState<Task | null>(null); const [loading, setLoading] = useState(true);
   const [overview, setOverview] = useState<Overview>({ pending_today: 0, completed_today: 0, overdue: 0 });
   const [searchOpen, setSearchOpen] = useState(false); const [settingsOpen, setSettingsOpen] = useState(false);
+  const [listEditorOpen, setListEditorOpen] = useState(false); const [listToDelete, setListToDelete] = useState<TaskList | null>(null);
   const [theme, setThemeState] = useState("system"); const [mini, setMini] = useState(false); const [sticky, setSticky] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -407,7 +470,7 @@ function MainApp() {
   }, [theme]);
   const setTheme = (v: string) => { setThemeState(v); void taskApi.setSetting("theme", v); };
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => { const typing = ["INPUT","TEXTAREA","SELECT"].includes((e.target as HTMLElement).tagName); if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); setSearchOpen(true); } if (e.ctrlKey && e.key.toLowerCase() === "n") { e.preventDefault(); if (view === "completed" || view === "trash") changeView("today"); setTimeout(() => addTaskInputRef.current?.focus(), 0); } if (e.ctrlKey && e.key === "1") changeView("today"); if (e.ctrlKey && e.key === "2") changeView("inbox"); if (e.ctrlKey && e.key === "3") changeView("upcoming"); if (e.key === "Escape") { setSearchOpen(false); setSettingsOpen(false); } if (!typing && e.key === "Delete" && selected && view !== "trash") void remove(selected.id); };
+    const handler = (e: KeyboardEvent) => { const typing = ["INPUT","TEXTAREA","SELECT"].includes((e.target as HTMLElement).tagName); if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); setSearchOpen(true); } if (e.ctrlKey && e.key.toLowerCase() === "n") { e.preventDefault(); if (view === "completed" || view === "trash") changeView("today"); setTimeout(() => addTaskInputRef.current?.focus(), 0); } if (e.ctrlKey && e.key === "1") changeView("today"); if (e.ctrlKey && e.key === "2") changeView("inbox"); if (e.ctrlKey && e.key === "3") changeView("upcoming"); if (e.key === "Escape") { setSearchOpen(false); setSettingsOpen(false); setListEditorOpen(false); setListToDelete(null); } if (!typing && e.key === "Delete" && selected && view !== "trash") void remove(selected.id); };
     addEventListener("keydown", handler); return () => removeEventListener("keydown", handler);
   }, [changeView, selected, view]);
   const remove = async (id: string) => { await taskApi.remove(id); setSelected(null); await load(); };
@@ -472,8 +535,8 @@ function MainApp() {
     }
     setSticky(next);
   };
-  const addList = async () => { const name = prompt("新列表名称"); if (!name?.trim()) return; try { const list = await taskApi.createList(name.trim()); setLists(x => [...x, list]); } catch (error) { alert(String(error)); } };
-  const deleteList = async (list: TaskList) => { if (!confirm(`删除列表“${list.name}”？其中的任务会移至收集箱。`)) return; await taskApi.deleteList(list.id); setLists(x => x.filter(item => item.id !== list.id)); if (view === `list:${list.id}`) changeView("inbox"); await load(); };
+  const addList = async (name: string) => { const list = await taskApi.createList(name); setLists(x => [...x, list]); changeView(`list:${list.id}`); };
+  const deleteList = async (list: TaskList) => { await taskApi.deleteList(list.id); setLists(x => x.filter(item => item.id !== list.id)); if (view === `list:${list.id}`) changeView("inbox"); setListToDelete(null); await load(); };
   const createTag = async (name: string) => { const tag = await taskApi.createTag(name); setTags(x => x.some(item => item.id === tag.id) ? x : [...x, tag]); return tag; };
   const startTaskDrag = (task: Task, event: DragEvent<HTMLElement>) => {
     event.dataTransfer.effectAllowed = "move";
@@ -522,7 +585,7 @@ function MainApp() {
 
   if (sticky) return <StickyTasks title={title} tasks={tasks} loading={loading} draggedId={draggedId} dropTarget={dropTarget} onExit={() => void toggleSticky()} onComplete={task => void completeStickyTask(task)} onDragStart={startTaskDrag} onDragOver={overTaskDrag} onDrop={dropTask} onDragEnd={endTaskDrag}/>;
   return <div className={`app ${mini ? "mini" : ""}`}>
-    {!mini && <Sidebar view={view} setView={changeView} lists={lists} tags={tags} overview={overview} onAddList={() => void addList()} onDeleteList={list => void deleteList(list)} onSettings={() => setSettingsOpen(true)}/>}
+    {!mini && <Sidebar view={view} setView={changeView} lists={lists} tags={tags} overview={overview} onAddList={() => setListEditorOpen(true)} onDeleteList={setListToDelete} onSettings={() => setSettingsOpen(true)}/>}
     <main className="main-pane">
       <header className="page-header">
         <div>{mini && <span className="mini-label">Task · </span>}<h1>{title}</h1><p>{subtitle}</p></div>
@@ -538,6 +601,8 @@ function MainApp() {
       {view === "today" && !mini && <footer className="today-stats"><span><strong>{overview.completed_today}</strong> 今日完成</span><span><strong>{overview.pending_today}</strong> 仍待完成</span></footer>}
     </main>
     {selected && !mini && view !== "trash" && <DetailPane task={selected} lists={lists} allTags={tags} onClose={() => setSelected(null)} onSaved={saved => { const overviewChanged = selected.due_date !== saved.due_date; setSelected(saved); setTasks(rows => (taskMatchesView(saved, view) ? rows.map(task => task.id === saved.id ? saved : task) : rows.filter(task => task.id !== saved.id)).sort(compareTaskOrder)); if (overviewChanged) void taskApi.overview().then(setOverview); }} onDelete={() => void remove(selected.id)} onCreateTag={createTag}/>}
+    {listEditorOpen && <ListEditorDialog lists={lists} onClose={() => setListEditorOpen(false)} onCreate={addList}/>}
+    {listToDelete && <ListDeleteDialog list={listToDelete} onClose={() => setListToDelete(null)} onConfirm={deleteList}/>}
     <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} onPick={task => { setView(task.status === "completed" ? "completed" : "all"); setSelected(task); }}/>
     <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} theme={theme} setTheme={setTheme} onDataMoved={() => { setSelected(null); void Promise.all([load(), taskApi.lists().then(setLists), taskApi.tags().then(setTags)]); }}/>
   </div>;
