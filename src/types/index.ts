@@ -60,3 +60,18 @@ export interface ImportTaskItem {
   subtasks?: ImportSubtaskItem[];
 }
 export interface ImportResult { imported: number; skipped: number; errors: string[] }
+
+export interface TaskTemplate {
+  id: string;
+  title: string;
+  description: string;
+  priority: number;
+  list_id: string | null;
+  due_date: string | null;
+  due_time: string | null;
+  reminder_minutes: number | null;
+  recurrence: string | null;
+  tag_ids: string[];
+  subtasks: { title: string }[];
+  used_at: string;
+}

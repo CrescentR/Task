@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
-  Archive, BellRing, CalendarDays, Check, CheckCircle2, Circle, Clock3, Download,
-  Flag, FolderOpen, GripVertical, HardDrive, Inbox, List, LoaderCircle, Maximize2, Menu, Moon,
+  Archive, BellRing, CalendarDays, Check, CheckCircle2, Circle, Clock3, Copy, Download,
+  Flag, FolderOpen, GripVertical, HardDrive, History, Inbox, List, LoaderCircle, Maximize2, Menu, Moon,
   PanelRightClose, Pin, Plus, Repeat2, Search, Settings, StickyNote, Sun, Upload,
   Tag as TagIcon, Trash2, Undo2, X, Zap
 } from "lucide-react";
@@ -12,8 +12,9 @@ import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { emit, listen } from "@tauri-apps/api/event";
 import { taskApi } from "./services/taskApi";
 import taskMark from "./assets/task-mark.svg";
-import type { Overview, Tag, Task, TaskInput, TaskList, ViewKey } from "./types";
+import type { Overview, Tag, Task, TaskInput, TaskList, TaskTemplate, ViewKey } from "./types";
 import { detectImportFormat, parseImportContent, type ImportFormat } from "./utils/importTasks";
+import { duplicateFromTask, loadRecentTemplates, rememberTaskTemplate, templateToInput } from "./utils/taskTemplates";
 import { localDate, parseNaturalTask, relativeDate } from "./utils/naturalDate";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
@@ -96,7 +97,10 @@ function Sidebar({ view, setView, lists, tags, overview, onAddList, onDeleteList
   </aside>;
 }
 
-function AddTask({ view, lists, mini, inputRef, onCreated }: { view: ViewKey; lists: TaskList[]; mini: boolean; inputRef: { current: HTMLInputElement | null }; onCreated: (t: Task) => void }) {
+function AddTask({ view, lists, mini, inputRef, recentTemplates, onCreated, onReuseTemplate, onTemplatesChange }: {
+  view: ViewKey; lists: TaskList[]; mini: boolean; inputRef: { current: HTMLInputElement | null };
+  recentTemplates: TaskTemplate[]; onCreated: (t: Task) => void; onReuseTemplate: (template: TaskTemplate) => void; onTemplatesChange: () => void;
+}) {
   const initialList = () => view.startsWith("list:") ? view.slice(5) : null;
   const [value, setValue] = useState(""); const [expanded, setExpanded] = useState(false);
   const [date, setDate] = useState<string | null>(view === "today" ? localDate() : null);
@@ -110,7 +114,10 @@ function AddTask({ view, lists, mini, inputRef, onCreated }: { view: ViewKey; li
     if (!value.trim()) return;
     const parsed = parseNaturalTask(value);
     const currentTag = view.startsWith("tag:") ? view.slice(4) : null;
-    const task = await taskApi.create({ ...parsed, due_date: parsed.due_date || date, priority, list_id: listId, tag_ids: currentTag ? [currentTag] : undefined });
+    const input: TaskInput = { ...parsed, due_date: parsed.due_date || date, priority, list_id: listId, tag_ids: currentTag ? [currentTag] : undefined };
+    const task = await taskApi.create(input);
+    await rememberTaskTemplate(input);
+    onTemplatesChange();
     setValue("");
     if (!mini) { setPriority(4); setDate(view === "today" ? localDate() : null); }
     setCreatedTitle(task.title); onCreated(task);
@@ -140,6 +147,7 @@ function AddTask({ view, lists, mini, inputRef, onCreated }: { view: ViewKey; li
         <select aria-label="优先级" value={priority} onChange={e => setPriority(Number(e.target.value))}><option value="4">无优先级</option><option value="3">P3 普通</option><option value="2">P2 较高</option><option value="1">P1 重要</option></select>
         <span className="parse-hint">支持“明天下午三点开会”</span>
       </>}
+      {!mini && !!recentTemplates.length && <div className="recent-templates"><span><History size={12}/>最近创建</span><div className="recent-template-list">{recentTemplates.map(template => <button type="button" key={template.id} title={template.description || template.title} onClick={() => onReuseTemplate(template)}>{template.title}</button>)}</div></div>}
     </div>}
   </div>;
 }
@@ -185,8 +193,8 @@ function ReminderPopup() {
   </main>;
 }
 
-function TaskRow({ task, active, trash, dragging, dropPosition, onSelect, onToggle, onDelete, onRestore, onPurge, onDragStart, onDragOver, onDrop, onDragEnd }: {
-  task: Task; active: boolean; trash: boolean; dragging: boolean; dropPosition: DropPosition | null; onSelect: () => void; onToggle: () => void; onDelete: () => void; onRestore: () => void; onPurge: () => void;
+function TaskRow({ task, active, trash, dragging, dropPosition, onSelect, onToggle, onDuplicate, onDelete, onRestore, onPurge, onDragStart, onDragOver, onDrop, onDragEnd }: {
+  task: Task; active: boolean; trash: boolean; dragging: boolean; dropPosition: DropPosition | null; onSelect: () => void; onToggle: () => void; onDuplicate: () => void; onDelete: () => void; onRestore: () => void; onPurge: () => void;
   onDragStart: (event: DragEvent<HTMLElement>) => void; onDragOver: (event: DragEvent<HTMLDivElement>) => void; onDrop: (event: DragEvent<HTMLDivElement>) => void; onDragEnd: () => void;
 }) {
   const dateClass = task.due_date && task.due_date < localDate() && task.status === "pending" ? "overdue" : "";
@@ -201,7 +209,7 @@ function TaskRow({ task, active, trash, dragging, dropPosition, onSelect, onTogg
       {!!task.subtasks.length && <span>{task.subtasks.filter(x => x.completed).length}/{task.subtasks.length}</span>}
     </div></div>
     <div className="row-actions">
-      {trash ? <><button title="恢复" onClick={e => { e.stopPropagation(); onRestore(); }}><Undo2 size={15}/></button><button title="永久删除" onClick={e => { e.stopPropagation(); onPurge(); }}><X size={16}/></button></> : <button title="删除" onClick={e => { e.stopPropagation(); onDelete(); }}><Trash2 size={15}/></button>}
+      {trash ? <><button title="恢复" onClick={e => { e.stopPropagation(); onRestore(); }}><Undo2 size={15}/></button><button title="永久删除" onClick={e => { e.stopPropagation(); onPurge(); }}><X size={16}/></button></> : <><button title="复制创建" onClick={e => { e.stopPropagation(); onDuplicate(); }}><Copy size={14}/></button><button title="删除" onClick={e => { e.stopPropagation(); onDelete(); }}><Trash2 size={15}/></button></>}
     </div>
   </div>;
 }
@@ -240,8 +248,8 @@ const detailInput = (task: Task): TaskInput => ({
   subtasks: task.subtasks
 });
 
-function DetailPane({ task, lists, allTags, onClose, onSaved, onDelete, onCreateTag }: {
-  task: Task; lists: TaskList[]; allTags: Tag[]; onClose: () => void; onSaved: (t: Task) => void; onDelete: () => void; onCreateTag: (name: string) => Promise<Tag>;
+function DetailPane({ task, lists, allTags, onClose, onSaved, onDelete, onDuplicate, onCreateTag }: {
+  task: Task; lists: TaskList[]; allTags: Tag[]; onClose: () => void; onSaved: (t: Task) => void; onDelete: () => void; onDuplicate: () => void; onCreateTag: (name: string) => Promise<Tag>;
 }) {
   const [draft, setDraft] = useState(task);
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
@@ -311,7 +319,7 @@ function DetailPane({ task, lists, allTags, onClose, onSaved, onDelete, onCreate
     }
   };
   return <aside className="detail-pane">
-    <div className="detail-toolbar"><button type="button" title="关闭详情" onClick={onClose}><PanelRightClose size={18}/></button><div className="detail-heading"><span>任务详情</span><small className={saveState}>{saveState === "saving" ? <><LoaderCircle size={11}/>保存中</> : saveState === "saved" ? <><Check size={11}/>已保存</> : saveState === "error" ? "保存失败" : ""}</small></div><div><button type="button" className={draft.is_pinned ? "active" : ""} aria-label="置顶任务" aria-pressed={draft.is_pinned} title={draft.is_pinned ? "取消置顶" : "置顶"} onClick={() => patch("is_pinned", !draft.is_pinned)}><Pin size={16}/></button><button type="button" title="删除" onClick={onDelete}><Trash2 size={16}/></button></div></div>
+    <div className="detail-toolbar"><button type="button" title="关闭详情" onClick={onClose}><PanelRightClose size={18}/></button><div className="detail-heading"><span>任务详情</span><small className={saveState}>{saveState === "saving" ? <><LoaderCircle size={11}/>保存中</> : saveState === "saved" ? <><Check size={11}/>已保存</> : saveState === "error" ? "保存失败" : ""}</small></div><div><button type="button" title="复制创建" onClick={onDuplicate}><Copy size={16}/></button><button type="button" className={draft.is_pinned ? "active" : ""} aria-label="置顶任务" aria-pressed={draft.is_pinned} title={draft.is_pinned ? "取消置顶" : "置顶"} onClick={() => patch("is_pinned", !draft.is_pinned)}><Pin size={16}/></button><button type="button" title="删除" onClick={onDelete}><Trash2 size={16}/></button></div></div>
     <div className="detail-scroll">
       <input className={`detail-title ${draft.title.trim() ? "" : "invalid"}`} aria-invalid={!draft.title.trim()} value={draft.title} onChange={e => patch("title", e.target.value)} />
       <textarea className="description" rows={5} placeholder="添加描述…" value={draft.description} onChange={e => patch("description", e.target.value)} />
@@ -494,6 +502,7 @@ function MainApp() {
   const [overview, setOverview] = useState<Overview>({ pending_today: 0, completed_today: 0, overdue: 0 });
   const [searchOpen, setSearchOpen] = useState(false); const [settingsOpen, setSettingsOpen] = useState(false);
   const [listEditorOpen, setListEditorOpen] = useState(false); const [listToDelete, setListToDelete] = useState<TaskList | null>(null);
+  const [recentTemplates, setRecentTemplates] = useState<TaskTemplate[]>([]);
   const [theme, setThemeState] = useState("system"); const [mini, setMini] = useState(false); const [sticky, setSticky] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -510,7 +519,18 @@ function MainApp() {
     void listen("tasks-changed", () => void load()).then(unlisten => { stop = unlisten; });
     return () => stop?.();
   }, [load]);
-  useEffect(() => { void Promise.all([taskApi.lists().then(setLists), taskApi.tags().then(setTags), taskApi.setting("theme").then(v => v && setThemeState(v))]); }, []);
+  useEffect(() => { void Promise.all([taskApi.lists().then(setLists), taskApi.tags().then(setTags), taskApi.setting("theme").then(v => v && setThemeState(v)), loadRecentTemplates().then(setRecentTemplates)]); }, []);
+  const refreshTemplates = useCallback(() => { void loadRecentTemplates().then(setRecentTemplates); }, []);
+  const createFromInput = useCallback(async (input: TaskInput) => {
+    const created = await taskApi.create(input);
+    await rememberTaskTemplate(input);
+    refreshTemplates();
+    setSelected(created);
+    await load();
+    return created;
+  }, [load, refreshTemplates]);
+  const duplicateTask = useCallback(async (task: Task) => { await createFromInput(duplicateFromTask(task)); }, [createFromInput]);
+  const reuseTemplate = useCallback(async (template: TaskTemplate) => { await createFromInput(templateToInput(template)); }, [createFromInput]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
     const media = matchMedia("(prefers-color-scheme: dark)");
@@ -629,7 +649,7 @@ function MainApp() {
     const position = dropTarget?.id === task.id ? dropTarget.position : "before";
     void moveTask(task, position);
   };
-  const row = (task: Task) => <TaskRow key={task.id} task={task} active={selected?.id === task.id} trash={view === "trash"} dragging={draggedId === task.id} dropPosition={dropTarget?.id === task.id ? dropTarget.position : null} onDragStart={event => startTaskDrag(task, event)} onDragOver={event => overTaskDrag(task, event)} onDrop={event => dropTask(task, event)} onDragEnd={endTaskDrag} onSelect={() => setSelected(task)} onToggle={async () => { await taskApi.complete(task.id); if (selected?.id === task.id) setSelected(null); await load(); }} onDelete={() => void remove(task.id)} onRestore={async () => { await taskApi.restore(task.id); setSelected(null); await load(); }} onPurge={async () => { if (confirm("永久删除后无法恢复，确定继续吗？")) { await taskApi.purge(task.id); setSelected(null); await load(); } }}/>;
+  const row = (task: Task) => <TaskRow key={task.id} task={task} active={selected?.id === task.id} trash={view === "trash"} dragging={draggedId === task.id} dropPosition={dropTarget?.id === task.id ? dropTarget.position : null} onDragStart={event => startTaskDrag(task, event)} onDragOver={event => overTaskDrag(task, event)} onDrop={event => dropTask(task, event)} onDragEnd={endTaskDrag} onSelect={() => setSelected(task)} onToggle={async () => { await taskApi.complete(task.id); if (selected?.id === task.id) setSelected(null); await load(); }} onDuplicate={() => void duplicateTask(task)} onDelete={() => void remove(task.id)} onRestore={async () => { await taskApi.restore(task.id); setSelected(null); await load(); }} onPurge={async () => { if (confirm("永久删除后无法恢复，确定继续吗？")) { await taskApi.purge(task.id); setSelected(null); await load(); } }}/>;
   const completeStickyTask = async (task: Task) => { await taskApi.complete(task.id); await load(); };
 
   if (sticky) return <StickyTasks title={title} tasks={tasks} loading={loading} draggedId={draggedId} dropTarget={dropTarget} onExit={() => void toggleSticky()} onComplete={task => void completeStickyTask(task)} onDragStart={startTaskDrag} onDragOver={overTaskDrag} onDrop={dropTask} onDragEnd={endTaskDrag}/>;
@@ -640,7 +660,7 @@ function MainApp() {
         <div>{mini && <span className="mini-label">Task · </span>}<h1>{title}</h1><p>{subtitle}</p></div>
         <div className="header-actions"><button title="搜索 (Ctrl+K)" onClick={() => setSearchOpen(true)}><Search size={18}/></button>{mini && <button title="便签模式" onClick={() => void toggleSticky()}><StickyNote size={17}/></button>}<button title={mini ? "退出 Mini 模式" : "Mini 模式"} onClick={() => void toggleMini()}><Menu size={18}/></button></div>
       </header>
-      {view !== "completed" && view !== "trash" && <AddTask view={view} lists={lists} mini={mini} inputRef={addTaskInputRef} onCreated={() => void load()}/>}
+      {view !== "completed" && view !== "trash" && <AddTask view={view} lists={lists} mini={mini} inputRef={addTaskInputRef} recentTemplates={recentTemplates} onCreated={() => void load()} onReuseTemplate={template => void reuseTemplate(template)} onTemplatesChange={refreshTemplates}/>}
       <div className="task-list">
         {loading ? <div className="loading"><span/><span/><span/></div> : !tasks.length ? <div className="empty"><CheckCircle2 size={34}/><h3>{view === "today" ? "今天没有任务" : "这里还是空的"}</h3><p>{view === "today" ? "享受一下没有待办的感觉。" : "添加一个任务，让事情开始流动。"}</p></div> : <>
           <section><div className="group-title"><span>{view === "today" ? "今天 · 按优先级" : title}</span><em>{tasks.length}</em></div>{tasks.map(row)}</section>
@@ -649,7 +669,7 @@ function MainApp() {
       </div>
       {view === "today" && !mini && <footer className="today-stats"><span><strong>{overview.completed_today}</strong> 今日完成</span><span><strong>{overview.pending_today}</strong> 仍待完成</span></footer>}
     </main>
-    {selected && !mini && view !== "trash" && <DetailPane task={selected} lists={lists} allTags={tags} onClose={() => setSelected(null)} onSaved={saved => { const overviewChanged = selected.due_date !== saved.due_date; setSelected(saved); setTasks(rows => (taskMatchesView(saved, view) ? rows.map(task => task.id === saved.id ? saved : task) : rows.filter(task => task.id !== saved.id)).sort(compareTaskOrder)); if (overviewChanged) void taskApi.overview().then(setOverview); }} onDelete={() => void remove(selected.id)} onCreateTag={createTag}/>}
+    {selected && !mini && view !== "trash" && <DetailPane task={selected} lists={lists} allTags={tags} onClose={() => setSelected(null)} onSaved={saved => { const overviewChanged = selected.due_date !== saved.due_date; setSelected(saved); setTasks(rows => (taskMatchesView(saved, view) ? rows.map(task => task.id === saved.id ? saved : task) : rows.filter(task => task.id !== saved.id)).sort(compareTaskOrder)); if (overviewChanged) void taskApi.overview().then(setOverview); }} onDelete={() => void remove(selected.id)} onDuplicate={() => void duplicateTask(selected)} onCreateTag={createTag}/>}
     {listEditorOpen && <ListEditorDialog lists={lists} onClose={() => setListEditorOpen(false)} onCreate={addList}/>}
     {listToDelete && <ListDeleteDialog list={listToDelete} onClose={() => setListToDelete(null)} onConfirm={deleteList}/>}
     <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} onPick={task => { setView(task.status === "completed" ? "completed" : "all"); setSelected(task); }}/>
