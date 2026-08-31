@@ -127,54 +127,15 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .setup(|app| {
-            let legacy_dir = app.path().app_data_dir()?;
-            let install_data_dir = std::env::current_exe()?
-                .parent()
-                .map(|path| path.join("TaskData"))
-                .ok_or_else(|| std::io::Error::other("无法确定 Task 安装目录"))?;
-            let install_has_data = database::has_location_config(&install_data_dir)
-                || install_data_dir.join("task.db").is_file()
-                || install_data_dir.join("backups").is_dir();
-            let legacy_has_config = database::has_location_config(&legacy_dir);
-            let legacy_has_database = legacy_dir.join("task.db").is_file();
-            let install_is_writable = database::is_writable_directory(&install_data_dir);
-
-            let (data_dir, config_dir, conn) = if legacy_has_config {
-                let data_dir = database::configured_data_dir(&legacy_dir)
-                    .map_err(|error| std::io::Error::other(error.to_string()))?;
-                let conn = database::open(&data_dir.join("task.db"))?;
-                (data_dir, legacy_dir, conn)
-            } else if install_has_data {
-                let data_dir = database::configured_data_dir(&install_data_dir)
-                    .map_err(|error| std::io::Error::other(error.to_string()))?;
-                let conn = database::open(&data_dir.join("task.db"))?;
-                (data_dir, install_data_dir.clone(), conn)
-            } else if legacy_has_database && install_is_writable {
-                let old_conn = database::open(&legacy_dir.join("task.db"))?;
-                match database::relocate(
-                    &old_conn,
-                    &legacy_dir,
-                    &install_data_dir,
-                    &install_data_dir,
-                ) {
-                    Ok((new_conn, data_dir)) => {
-                        drop(old_conn);
-                        database::cleanup_old_storage(&legacy_dir, &data_dir);
-                        (data_dir, install_data_dir.clone(), new_conn)
-                    }
-                    Err(_) => (legacy_dir.clone(), legacy_dir, old_conn),
-                }
-            } else if legacy_has_database {
-                let conn = database::open(&legacy_dir.join("task.db"))?;
-                (legacy_dir.clone(), legacy_dir, conn)
-            } else if install_is_writable {
-                let conn = database::open(&install_data_dir.join("task.db"))?;
-                (install_data_dir.clone(), install_data_dir.clone(), conn)
-            } else {
-                std::fs::create_dir_all(&legacy_dir)?;
-                let conn = database::open(&legacy_dir.join("task.db"))?;
-                (legacy_dir.clone(), legacy_dir, conn)
-            };
+            let app_data_dir = app.path().app_data_dir()?;
+            let install_data_dir = std::env::current_exe()
+                .ok()
+                .and_then(|path| path.parent().map(|dir| dir.join("TaskData")));
+            let (data_dir, config_dir, conn) = database::resolve_storage(
+                &app_data_dir,
+                install_data_dir.as_deref(),
+            )
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
             let _ = database::auto_backup(&conn, &data_dir);
             app.manage(Db(Mutex::new(conn)));
             app.manage(DataLocation(Mutex::new(data_dir), config_dir));

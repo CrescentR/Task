@@ -51,7 +51,7 @@ pub fn configured_data_dir(
     Ok(config.data_dir)
 }
 
-fn persist_data_dir(
+pub fn persist_data_dir(
     config_dir: &Path,
     data_dir: &Path,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -157,6 +157,86 @@ pub fn cleanup_old_storage(old_dir: &Path, new_dir: &Path) {
     }
 }
 
+fn install_has_legacy_data(install_dir: &Path) -> bool {
+    has_location_config(install_dir)
+        || install_dir.join("task.db").is_file()
+        || install_dir.join("backups").is_dir()
+}
+
+fn is_same_or_under(child: &Path, parent: &Path) -> bool {
+    match (child.canonicalize(), parent.canonicalize()) {
+        (Ok(child), Ok(parent)) => child == parent || child.starts_with(&parent),
+        _ => child.starts_with(parent),
+    }
+}
+
+fn recover_from_install_dir(
+    install_dir: &Path,
+    app_data_dir: &Path,
+    config_dir: &Path,
+) -> std::result::Result<(PathBuf, Connection), Box<dyn std::error::Error>> {
+    if has_location_config(install_dir) {
+        let legacy_data_dir = configured_data_dir(install_dir)?;
+        if legacy_data_dir.join("task.db").is_file() {
+            if is_same_or_under(&legacy_data_dir, install_dir) {
+                let old_conn = open(&legacy_data_dir.join("task.db"))?;
+                let result = relocate(&old_conn, &legacy_data_dir, app_data_dir, config_dir);
+                drop(old_conn);
+                let (conn, data_dir) = result?;
+                cleanup_old_storage(&legacy_data_dir, &data_dir);
+                return Ok((data_dir, conn));
+            }
+            persist_data_dir(config_dir, &legacy_data_dir)?;
+            let conn = open(&legacy_data_dir.join("task.db"))?;
+            return Ok((legacy_data_dir, conn));
+        }
+    }
+
+    if install_dir.join("task.db").is_file() {
+        let old_conn = open(&install_dir.join("task.db"))?;
+        let result = relocate(&old_conn, install_dir, app_data_dir, config_dir);
+        drop(old_conn);
+        let (conn, data_dir) = result?;
+        cleanup_old_storage(install_dir, &data_dir);
+        return Ok((data_dir, conn));
+    }
+
+    Err("install directory has no recoverable database".into())
+}
+
+/// Resolve database location on startup. Config is always stored in `app_data_dir`
+/// so it survives application updates; legacy install-directory data is migrated once.
+pub fn resolve_storage(
+    app_data_dir: &Path,
+    install_data_dir: Option<&Path>,
+) -> std::result::Result<(PathBuf, PathBuf, Connection), Box<dyn std::error::Error>> {
+    fs::create_dir_all(app_data_dir)?;
+    let config_dir = app_data_dir.to_path_buf();
+
+    if has_location_config(&config_dir) {
+        let data_dir = configured_data_dir(&config_dir)?;
+        let conn = open(&data_dir.join("task.db"))?;
+        return Ok((data_dir, config_dir, conn));
+    }
+
+    if let Some(install_dir) = install_data_dir {
+        if install_has_legacy_data(install_dir) {
+            match recover_from_install_dir(install_dir, app_data_dir, &config_dir) {
+                Ok((data_dir, conn)) => return Ok((data_dir, config_dir, conn)),
+                Err(error) => eprintln!("Failed to recover install data: {error}"),
+            }
+        }
+    }
+
+    if app_data_dir.join("task.db").is_file() {
+        let conn = open(&app_data_dir.join("task.db"))?;
+        return Ok((app_data_dir.to_path_buf(), config_dir, conn));
+    }
+
+    let conn = open(&app_data_dir.join("task.db"))?;
+    Ok((app_data_dir.to_path_buf(), config_dir, conn))
+}
+
 pub fn open(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -253,7 +333,7 @@ fn migrate(conn: &Connection) -> Result<()> {
 mod tests {
     use super::{
         auto_backup, cleanup_old_storage, configured_data_dir, is_writable_directory, open,
-        relocate,
+        relocate, resolve_storage,
     };
     use std::fs;
     use uuid::Uuid;
@@ -313,6 +393,37 @@ mod tests {
         assert!(!old_db.exists());
         assert!(!old_dir.join("backups").exists());
         assert!(actual_dir.join("task.db").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn resolve_storage_migrates_legacy_install_data_to_app_data() {
+        let root = std::env::temp_dir().join(format!("task-resolve-test-{}", Uuid::new_v4()));
+        let app_data_dir = root.join("app-data");
+        let install_dir = root.join("install").join("TaskData");
+        fs::create_dir_all(&install_dir).unwrap();
+        let conn = open(&install_dir.join("task.db")).unwrap();
+        conn.execute(
+            "INSERT INTO task_lists(id,name,icon,sort_order) VALUES('list-1','工作','list',0)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let (_, config_dir, reopened) =
+            resolve_storage(&app_data_dir, Some(&install_dir)).expect("storage should resolve");
+        let name: String = reopened
+            .query_row(
+                "SELECT name FROM task_lists WHERE id='list-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(name, "工作");
+        assert_eq!(config_dir, app_data_dir);
+        assert!(app_data_dir.join("task.db").is_file());
+        assert!(!install_dir.join("task.db").exists());
+        drop(reopened);
         fs::remove_dir_all(root).unwrap();
     }
 
