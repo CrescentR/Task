@@ -2,17 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } fro
 import {
   Archive, BellRing, CalendarDays, Check, CheckCircle2, Circle, Clock3, Download,
   Flag, FolderOpen, GripVertical, HardDrive, Inbox, List, LoaderCircle, Maximize2, Menu, Moon,
-  PanelRightClose, Pin, Plus, Repeat2, Search, Settings, StickyNote, Sun,
+  PanelRightClose, Pin, Plus, Repeat2, Search, Settings, StickyNote, Sun, Upload,
   Tag as TagIcon, Trash2, Undo2, X, Zap
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LogicalSize } from "@tauri-apps/api/dpi";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { writeTextFile } from "@tauri-apps/plugin-fs";
+import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { emit, listen } from "@tauri-apps/api/event";
 import { taskApi } from "./services/taskApi";
 import taskMark from "./assets/task-mark.svg";
 import type { Overview, Tag, Task, TaskInput, TaskList, ViewKey } from "./types";
+import { detectImportFormat, parseImportContent, type ImportFormat } from "./utils/importTasks";
 import { localDate, parseNaturalTask, relativeDate } from "./utils/naturalDate";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
@@ -403,15 +404,62 @@ function SettingsDialog({ open: visible, onClose, theme, setTheme, onDataMoved }
   const [dataLocation, setDataLocation] = useState("");
   const [locationState, setLocationState] = useState<"loading" | "idle" | "moving" | "success" | "error">("loading");
   const [locationMessage, setLocationMessage] = useState("");
+  const [importState, setImportState] = useState<"idle" | "importing" | "success" | "error">("idle");
+  const [importMessage, setImportMessage] = useState("");
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const pendingImportFormat = useRef<ImportFormat>("json");
   useEffect(() => {
     if (!visible) return;
     setLocationState("loading"); setLocationMessage("");
+    setImportState("idle"); setImportMessage("");
     void taskApi.dataLocation().then(path => { setDataLocation(path); setLocationState("idle"); }).catch(error => { setLocationState("error"); setLocationMessage(String(error)); });
   }, [visible]);
   const exportFile = async (format: "json" | "csv" | "markdown") => {
     const content = await taskApi.export(format); const ext = format === "markdown" ? "md" : format;
     if (isTauri()) { const path = await save({ defaultPath: `Task-export.${ext}`, filters: [{ name: format.toUpperCase(), extensions: [ext] }] }); if (path) await writeTextFile(path, content); }
     else { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([content])); a.download = `Task-export.${ext}`; a.click(); }
+  };
+  const importFromContent = async (content: string, format: ImportFormat) => {
+    setImportState("importing"); setImportMessage("");
+    try {
+      const items = parseImportContent(content, format);
+      if (!items.length) throw new Error("文件中没有可导入的任务");
+      const result = await taskApi.importTasks(items);
+      if (!result.imported) throw new Error(result.errors[0] || "没有任务被导入");
+      setImportState("success");
+      setImportMessage(`成功导入 ${result.imported} 个任务${result.skipped ? `，跳过 ${result.skipped} 个` : ""}`);
+      onDataMoved();
+    } catch (error) {
+      setImportState("error");
+      setImportMessage(String(error).replace(/^Error:\s*/, ""));
+    }
+  };
+  const importFile = async (format: ImportFormat) => {
+    if (importState === "importing") return;
+    const ext = format === "markdown" ? "md" : format;
+    if (isTauri()) {
+      const path = await open({
+        multiple: false,
+        title: "选择要导入的任务文件",
+        filters: [{ name: format.toUpperCase(), extensions: format === "markdown" ? ["md", "markdown"] : [ext] }]
+      });
+      if (!path || Array.isArray(path)) return;
+      await importFromContent(await readTextFile(path), format);
+      return;
+    }
+    pendingImportFormat.current = format;
+    if (importInputRef.current) {
+      importInputRef.current.accept = format === "json" ? ".json,application/json" : format === "csv" ? ".csv,text/csv" : ".md,.markdown,text/markdown";
+      importInputRef.current.value = "";
+      importInputRef.current.click();
+    }
+  };
+  const handleImportInput = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const format = detectImportFormat(file.name) || pendingImportFormat.current;
+    await importFromContent(await file.text(), format);
+    event.target.value = "";
   };
   const chooseDataLocation = async () => {
     if (!isTauri() || locationState === "moving") return;
@@ -432,6 +480,7 @@ function SettingsDialog({ open: visible, onClose, theme, setTheme, onDataMoved }
     {tab === "快捷键" && <div className="shortcut-list">{[["快速添加","Ctrl + Alt + T"],["切换 Mini 模式","Ctrl + Shift + M"],["新建任务","Ctrl + N"],["搜索","Ctrl + K"],["今天","Ctrl + 1"],["收集箱","Ctrl + 2"],["即将到来","Ctrl + 3"]].map(x => <div key={x[0]}><span>{x[0]}</span><kbd>{x[1]}</kbd></div>)}</div>}
     {tab === "数据" && <div className="data-settings">
       <div className="settings-group"><h3>数据存储位置</h3><p>数据库和自动备份都保存在此文件夹。可以迁移到其他磁盘，Task 会在切换后继续使用新位置。</p><div className="data-location-card"><HardDrive size={18}/><div><span>当前文件夹</span><code title={dataLocation}>{locationState === "loading" ? "正在读取…" : dataLocation}</code></div><button disabled={!isTauri() || locationState === "loading" || locationState === "moving"} onClick={() => void chooseDataLocation()}>{locationState === "moving" ? <LoaderCircle size={14}/> : <FolderOpen size={14}/>} {locationState === "moving" ? "迁移中" : "更改位置"}</button></div>{locationMessage && <div className={`data-location-message ${locationState}`}>{locationState === "success" && <Check size={13}/>}<span>{locationMessage}</span></div>}<small className="data-location-note">首次启动默认使用安装目录下的 TaskData；安装目录不可写时才回退到系统应用数据目录。迁移时会先创建并验证完整副本。</small></div>
+      <div className="settings-group import-group"><h3>导入任务</h3><p>支持导入 JSON、CSV、Markdown 三种导出格式。导入时会自动创建缺失的列表和标签，并与现有任务合并。</p><div className="export-buttons"><button disabled={importState === "importing"} onClick={() => void importFile("json")}>{importState === "importing" ? <LoaderCircle size={15}/> : <Upload size={15}/>}JSON</button><button disabled={importState === "importing"} onClick={() => void importFile("csv")}>{importState === "importing" ? <LoaderCircle size={15}/> : <Upload size={15}/>}CSV</button><button disabled={importState === "importing"} onClick={() => void importFile("markdown")}>{importState === "importing" ? <LoaderCircle size={15}/> : <Upload size={15}/>}Markdown</button></div>{importMessage && <div className={`data-location-message ${importState}`}>{importState === "success" && <Check size={13}/>}<span>{importMessage}</span></div>}<input ref={importInputRef} type="file" hidden onChange={event => void handleImportInput(event)}/></div>
       <div className="settings-group export-group"><h3>导出任务</h3><p>你也可以随时导出一份独立的可读副本。</p><div className="export-buttons"><button onClick={() => void exportFile("json")}><Download size={15}/>JSON</button><button onClick={() => void exportFile("csv")}><Download size={15}/>CSV</button><button onClick={() => void exportFile("markdown")}><Download size={15}/>Markdown</button></div></div>
     </div>}
     {tab === "关于" && <div className="about"><img className="brand-mark large" src={taskMark} alt=""/><h2>Task</h2><p>Version 0.1.0</p><small>A tiny task manager for desktop.</small></div>}

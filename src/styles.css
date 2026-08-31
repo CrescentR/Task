@@ -156,8 +156,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .settings-group { padding: 22px 0; }.settings-group h3 { margin: 0 0 7px; font-size: 12.5px; }.settings-group p { font-size: 11.5px; color: var(--muted); line-height: 1.6; }
 .theme-options { display: flex; gap: 9px; margin-top: 14px; }.theme-options button { width: 92px; height: 76px; border: 1px solid var(--border); border-radius: 9px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; }.theme-options button svg { width: 20px; }.theme-options button:hover, .theme-options button.active { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .shortcut-list { padding-top: 15px; }.shortcut-list > div { height: 48px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); font-size: 12px; }
-.export-buttons { display: flex; gap: 7px; margin-top: 14px; }.export-buttons button { height: 33px; border: 1px solid var(--border); border-radius: 7px; display: flex; align-items: center; gap: 5px; padding: 0 10px; font-size: 11px; }.export-buttons button:hover { background: var(--hover); }
-.data-settings .settings-group { padding-bottom: 18px; }.data-settings .export-group { padding-top: 18px; border-top: 1px solid var(--border); }
+.export-buttons { display: flex; gap: 7px; margin-top: 14px; flex-wrap: wrap; }
+.export-buttons button { height: 33px; border: 1px solid var(--border); border-radius: 7px; display: flex; align-items: center; gap: 5px; padding: 0 10px; font-size: 11px; }
+.export-buttons button:hover:not(:disabled) { background: var(--hover); }
+.export-buttons button:disabled { cursor: default; opacity: .55; }
+.export-buttons button:disabled svg { animation: spin .75s linear infinite; }
+.data-settings .settings-group { padding-bottom: 18px; }
+.data-settings .import-group { padding-top: 18px; border-top: 1px solid var(--border); }
+.data-settings .export-group { padding-top: 18px; border-top: 1px solid var(--border); }
 .data-location-card { min-width: 0; margin-top: 13px; display: flex; align-items: center; gap: 10px; padding: 11px 10px 11px 12px; border: 1px solid var(--border); border-radius: 9px; background: color-mix(in srgb, var(--sidebar) 62%, transparent); color: var(--muted); }
 .data-location-card > div { flex: 1; min-width: 0; }.data-location-card span { display: block; margin-bottom: 4px; color: var(--faint); font-size: 9.5px; }.data-location-card code { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); font: 10.5px/1.4 Consolas, monospace; }
 .data-location-card button { height: 30px; flex: 0 0 auto; display: flex; align-items: center; gap: 5px; padding: 0 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--muted); font-size: 10.5px; }.data-location-card button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); color: var(--accent); }.data-location-card button:disabled { cursor: default; opacity: .55; }.data-location-card button:disabled svg { animation: spin .75s linear infinite; }

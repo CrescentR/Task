@@ -17,6 +17,7 @@
     "dialog:allow-open",
     "dialog:allow-save",
     "fs:allow-write-text-file",
+    "fs:allow-read-text-file",
     {
       "identifier": "fs:scope",
       "allow": ["$DESKTOP/**", "$DOCUMENT/**", "$DOWNLOAD/**"]

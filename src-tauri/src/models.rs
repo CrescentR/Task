@@ -91,3 +91,43 @@ pub struct Overview {
     pub completed_today: i64,
     pub overdue: i64,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct ImportSubtaskInput {
+    pub title: String,
+    #[serde(default)]
+    pub completed: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ImportTaskInput {
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_status")]
+    pub status: String,
+    #[serde(default = "default_priority")]
+    pub priority: i64,
+    pub list_name: Option<String>,
+    pub due_date: Option<String>,
+    pub due_time: Option<String>,
+    pub reminder_minutes: Option<i64>,
+    pub recurrence: Option<String>,
+    #[serde(default)]
+    pub is_pinned: bool,
+    #[serde(default)]
+    pub tag_names: Vec<String>,
+    #[serde(default)]
+    pub subtasks: Vec<ImportSubtaskInput>,
+}
+
+fn default_status() -> String {
+    "pending".into()
+}
+
+#[derive(Debug, Serialize)]
+pub struct ImportResult {
+    pub imported: i64,
+    pub skipped: i64,
+    pub errors: Vec<String>,
+}

@@ -228,7 +228,8 @@ pub fn run() {
             commands::get_data_location,
             commands::move_data_location,
             commands::acknowledge_reminders,
-            commands::export_tasks
+            commands::export_tasks,
+            commands::import_tasks
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Task");

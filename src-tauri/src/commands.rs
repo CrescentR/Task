@@ -1,8 +1,8 @@
-use crate::models::{Overview, QueryInput, Subtask, Tag, Task, TaskInput, TaskList};
+use crate::models::{ImportResult, ImportTaskInput, Overview, QueryInput, Subtask, Tag, Task, TaskInput, TaskList};
 use crate::{database, DataLocation, Db};
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Row};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use tauri::State;
 use uuid::Uuid;
@@ -611,6 +611,160 @@ pub fn move_data_location(
 fn csv(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
+
+fn get_or_create_list(
+    conn: &Connection,
+    name: &str,
+    cache: &mut HashMap<String, String>,
+) -> Result<Option<String>, rusqlite::Error> {
+    let name = name.trim();
+    if name.is_empty() || name == "收集箱" {
+        return Ok(None);
+    }
+    if let Some(id) = cache.get(name) {
+        return Ok(Some(id.clone()));
+    }
+    if let Some(id) = conn
+        .query_row("SELECT id FROM task_lists WHERE name=?", [name], |r| r.get::<_, String>(0))
+        .optional()?
+    {
+        cache.insert(name.to_string(), id.clone());
+        return Ok(Some(id));
+    }
+    let id = new_uuid();
+    let sort_order: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM task_lists",
+        [],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO task_lists(id,name,icon,sort_order) VALUES(?,?,?,?)",
+        params![id, name, "list", sort_order],
+    )?;
+    cache.insert(name.to_string(), id.clone());
+    Ok(Some(id))
+}
+
+fn get_or_create_tag(
+    conn: &Connection,
+    name: &str,
+    cache: &mut HashMap<String, String>,
+) -> Result<String, rusqlite::Error> {
+    let name = name.trim();
+    if let Some(id) = cache.get(name) {
+        return Ok(id.clone());
+    }
+    if let Some(id) = conn
+        .query_row("SELECT id FROM tags WHERE name=?", [name], |r| r.get::<_, String>(0))
+        .optional()?
+    {
+        cache.insert(name.to_string(), id.clone());
+        return Ok(id);
+    }
+    let id = new_uuid();
+    conn.execute("INSERT INTO tags(id,name) VALUES(?,?)", params![id, name])?;
+    cache.insert(name.to_string(), id.clone());
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn import_tasks(db: State<Db>, items: Vec<ImportTaskInput>) -> Result<ImportResult, String> {
+    let mut conn = db.0.lock().map_err(err)?;
+    let tx = conn.transaction().map_err(err)?;
+    let mut list_cache: HashMap<String, String> = HashMap::new();
+    let mut tag_cache: HashMap<String, String> = HashMap::new();
+    let mut imported = 0_i64;
+    let mut skipped = 0_i64;
+    let mut errors: Vec<String> = Vec::new();
+
+    for item in items {
+        let title = item.title.trim();
+        if title.is_empty() {
+            skipped += 1;
+            if errors.len() < 8 {
+                errors.push("跳过空标题任务".into());
+            }
+            continue;
+        }
+        let list_id = match item.list_name.as_deref() {
+            Some(name) => get_or_create_list(&tx, name, &mut list_cache).map_err(err)?,
+            None => None,
+        };
+        let status = if item.status == "completed" {
+            "completed"
+        } else {
+            "pending"
+        };
+        let stamp = now();
+        let completed_at = if status == "completed" {
+            Some(stamp.clone())
+        } else {
+            None
+        };
+        let task_id = new_uuid();
+        tx.execute(
+            "INSERT INTO tasks(id,title,description,status,priority,list_id,due_date,due_time,reminder_minutes,recurrence,is_pinned,completed_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                task_id,
+                title,
+                item.description.trim(),
+                status,
+                item.priority.clamp(1, 4),
+                list_id,
+                item.due_date,
+                item.due_time,
+                item.reminder_minutes,
+                item.recurrence,
+                item.is_pinned as i64,
+                completed_at,
+                stamp,
+                stamp
+            ],
+        )
+        .map_err(err)?;
+
+        for name in &item.tag_names {
+            let value = name.trim();
+            if value.is_empty() {
+                continue;
+            }
+            let tag_id = get_or_create_tag(&tx, value, &mut tag_cache).map_err(err)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO task_tags(task_id,tag_id) VALUES(?,?)",
+                params![task_id, tag_id],
+            )
+            .map_err(err)?;
+        }
+
+        for (index, sub) in item
+            .subtasks
+            .iter()
+            .filter(|sub| !sub.title.trim().is_empty())
+            .enumerate()
+        {
+            tx.execute(
+                "INSERT INTO subtasks(id,task_id,title,completed,sort_order) VALUES(?,?,?,?,?)",
+                params![
+                    new_uuid(),
+                    task_id,
+                    sub.title.trim(),
+                    sub.completed as i64,
+                    index as i64
+                ],
+            )
+            .map_err(err)?;
+        }
+        imported += 1;
+    }
+
+    tx.commit().map_err(err)?;
+    Ok(ImportResult {
+        imported,
+        skipped,
+        errors,
+    })
+}
+
 #[tauri::command]
 pub fn export_tasks(db: State<Db>, format: String) -> Result<String, String> {
     let input = QueryInput {

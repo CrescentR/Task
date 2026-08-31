@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Overview, QueryInput, Tag, Task, TaskInput, TaskList } from "../types";
+import type { ImportResult, ImportTaskItem, Overview, QueryInput, Tag, Task, TaskInput, TaskList } from "../types";
 import { localDate } from "../utils/naturalDate";
 
 const inTauri = () => "__TAURI_INTERNALS__" in window;
@@ -124,6 +124,74 @@ export const taskApi = {
     if (format === "markdown") return `# Task\n\n${tasks.map(t => `- [${t.status === "completed" ? "x" : " "}] ${t.title}${t.due_date ? ` (${t.due_date})` : ""}${t.description ? ` — ${t.description.replace(/\n/g, " ")}` : ""}`).join("\n")}\n`;
     const csv = (value: string) => `"${value.replace(/"/g, '""')}"`;
     return `标题,描述,状态,优先级,列表,日期,时间,标签,创建时间\n${tasks.map(t => [csv(t.title), csv(t.description), t.status, t.priority, csv(t.list_name || "收集箱"), t.due_date || "", t.due_time || "", csv(t.tags.map(x => x.name).join(";")), t.created_at].join(",")).join("\n")}\n`;
+  },
+  async importTasks(items: ImportTaskItem[]): Promise<ImportResult> {
+    if (inTauri()) return invoke("import_tasks", { items });
+    const data = webData();
+    let imported = 0;
+    let skipped = 0;
+    const errors: string[] = [];
+    for (const item of items) {
+      const title = item.title.trim();
+      if (!title) { skipped++; errors.push("跳过空标题任务"); continue; }
+      try {
+        let list_id: string | null = null;
+        const listName = item.list_name?.trim();
+        if (listName && listName !== "收集箱") {
+          let list = data.lists.find(l => l.name === listName);
+          if (!list) {
+            list = { id: crypto.randomUUID(), name: listName, icon: "list", sort_order: data.lists.length };
+            data.lists.push(list);
+          }
+          list_id = list.id;
+        }
+        const tag_ids: string[] = [];
+        for (const name of item.tag_names ?? []) {
+          const value = name.trim();
+          if (!value) continue;
+          let tag = data.tags.find(t => t.name === value);
+          if (!tag) { tag = { id: crypto.randomUUID(), name: value }; data.tags.push(tag); }
+          tag_ids.push(tag.id);
+        }
+        const id = crypto.randomUUID();
+        const stamp = iso();
+        const status = item.status === "completed" ? "completed" : "pending";
+        const task: Task = {
+          id,
+          title,
+          description: item.description?.trim() ?? "",
+          status,
+          priority: Math.max(1, Math.min(4, item.priority ?? 4)) as Task["priority"],
+          sort_order: 0,
+          list_id,
+          list_name: listName && listName !== "收集箱" ? listName : null,
+          due_date: item.due_date || null,
+          due_time: item.due_time || null,
+          reminder_minutes: item.reminder_minutes ?? null,
+          recurrence: item.recurrence || null,
+          is_pinned: !!item.is_pinned,
+          completed_at: status === "completed" ? stamp : null,
+          created_at: stamp,
+          updated_at: stamp,
+          deleted_at: null,
+          tags: data.tags.filter(t => tag_ids.includes(t.id)),
+          subtasks: (item.subtasks ?? []).filter(s => s.title.trim()).map((s, sort_order) => ({
+            id: crypto.randomUUID(),
+            task_id: id,
+            title: s.title.trim(),
+            completed: !!s.completed,
+            sort_order
+          }))
+        };
+        data.tasks.unshift(task);
+        imported++;
+      } catch (error) {
+        skipped++;
+        errors.push(String(error));
+      }
+    }
+    saveWeb(data);
+    return { imported, skipped, errors: errors.slice(0, 8) };
   },
   async setting(key: string): Promise<string | null> { return inTauri() ? invoke("get_setting", { key }) : localStorage.getItem(`setting.${key}`); },
   async setSetting(key: string, value: string): Promise<void> { if (inTauri()) return invoke("set_setting", { key, value }); localStorage.setItem(`setting.${key}`, value); },

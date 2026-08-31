@@ -43,3 +43,20 @@ export interface TaskInput {
 
 export interface QueryInput { view: QueryView; search?: string; limit?: number; offset?: number }
 export interface Overview { pending_today: number; completed_today: number; overdue: number }
+
+export interface ImportSubtaskItem { title: string; completed?: boolean }
+export interface ImportTaskItem {
+  title: string;
+  description?: string;
+  status?: "pending" | "completed";
+  priority?: number;
+  list_name?: string | null;
+  due_date?: string | null;
+  due_time?: string | null;
+  reminder_minutes?: number | null;
+  recurrence?: string | null;
+  is_pinned?: boolean;
+  tag_names?: string[];
+  subtasks?: ImportSubtaskItem[];
+}
+export interface ImportResult { imported: number; skipped: number; errors: string[] }
